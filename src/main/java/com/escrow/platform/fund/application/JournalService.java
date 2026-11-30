@@ -89,10 +89,20 @@ public class JournalService {
         try {
             fundJournalBatchMapper.insert(batch);
         } catch (DuplicateKeyException e) {
+            // 回查必须是当前读。post 是 REQUIRED，加入调用方事务，而调用方在调它之前
+            // 通常已经查过业务对象（托管单、明细、结算单），read view 早已建立；
+            // 普通一致性读读不到并发事务刚提交的批次，existing 为 null 就会把原异常
+            // 抛出去，调用方拿到 503 DEPENDENCY_UNAVAILABLE 而不是幂等返回：
+            // DuplicateKeyException 是 NonTransientDataAccessException 的子类，不归
+            // ConcurrencyFailureException，落到 GlobalExceptionHandler 的
+            // DataAccessException 分支，日志记成「依赖不可用」——库是好的，告警却在
+            // 喊依赖故障。此时对方事务已提交（能收到撞键异常本身就说明了这一点），
+            // 所以 FOR UPDATE 的等待极短。
             FundJournalBatch existing = fundJournalBatchMapper.selectOne(
                     new LambdaQueryWrapper<FundJournalBatch>()
                             .eq(FundJournalBatch::getBizType, bizType)
-                            .eq(FundJournalBatch::getBizNo, bizNo));
+                            .eq(FundJournalBatch::getBizNo, bizNo)
+                            .last("FOR UPDATE"));
             if (existing == null) {
                 // 撞的可能是 batch_no 唯一键而不是业务幂等键：回查不到就原样抛出，
                 // 绝不能返回 null 让调用方误以为记账成功
