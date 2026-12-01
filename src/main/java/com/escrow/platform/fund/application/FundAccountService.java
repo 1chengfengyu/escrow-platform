@@ -18,6 +18,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -342,30 +343,26 @@ public class FundAccountService {
         }
 
         FundAccount transit = getOrCreateSystemAccount(AccountSubject.ACC_TRANSIT);
-        int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
-                .eq(FundAccount::getId, transit.getId())
-                .ge(FundAccount::getBalance, transitAmount)
-                .setSql("balance = balance - " + transitAmount));
-        if (rows != 1) {
-            throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, TRANSIT_NOT_ENOUGH_MESSAGE);
-        }
+        List<BalanceLeg> legs = new java.util.ArrayList<>(4);
+        legs.add(new BalanceLeg(transit.getId(), transitAmount, false, TRANSIT_NOT_ENOUGH_MESSAGE));
 
         List<SettlementLeg> credits = new java.util.ArrayList<>(3);
         if (actualAmount > 0) {
             FundAccount worker = getOrCreateUserAccount(workerId, AccountSubject.ACC_AVAIL);
-            increase(worker.getId(), actualAmount);
+            legs.add(new BalanceLeg(worker.getId(), actualAmount, true, null));
             credits.add(new SettlementLeg(worker.getId(), AccountSubject.ACC_AVAIL, actualAmount));
         }
         if (feeAmount > 0) {
             FundAccount platform = getOrCreateSystemAccount(AccountSubject.ACC_PLATFORM);
-            increase(platform.getId(), feeAmount);
+            legs.add(new BalanceLeg(platform.getId(), feeAmount, true, null));
             credits.add(new SettlementLeg(platform.getId(), AccountSubject.ACC_PLATFORM, feeAmount));
         }
         if (employerRefund > 0) {
             FundAccount employer = getOrCreateUserAccount(employerId, AccountSubject.ACC_AVAIL);
-            increase(employer.getId(), employerRefund);
+            legs.add(new BalanceLeg(employer.getId(), employerRefund, true, null));
             credits.add(new SettlementLeg(employer.getId(), AccountSubject.ACC_AVAIL, employerRefund));
         }
+        applyLegsInAccountIdOrder(legs);
         return new PayoutSettlement(transit.getId(), transitAmount, List.copyOf(credits));
     }
 
@@ -413,30 +410,29 @@ public class FundAccountService {
         requirePositive(total);
 
         List<ReverseLeg> debits = new java.util.ArrayList<>(3);
+        List<BalanceLeg> legs = new java.util.ArrayList<>(4);
         if (workerAmount > 0) {
-            FundAccount worker = deductUserBalance(workerId, AccountSubject.ACC_AVAIL, workerAmount,
-                    "劳动者可用余额不足，无法冲正");
+            FundAccount worker = getOrCreateUserAccount(workerId, AccountSubject.ACC_AVAIL);
+            legs.add(new BalanceLeg(worker.getId(), workerAmount, false,
+                    "劳动者可用余额不足，无法冲正"));
             debits.add(new ReverseLeg(worker.getId(), AccountSubject.ACC_AVAIL, workerAmount));
         }
         if (feeAmount > 0) {
             FundAccount platform = getOrCreateSystemAccount(AccountSubject.ACC_PLATFORM);
-            int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
-                    .eq(FundAccount::getId, platform.getId())
-                    .ge(FundAccount::getBalance, feeAmount)
-                    .setSql("balance = balance - " + feeAmount));
-            if (rows != 1) {
-                throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION,
-                        "平台服务费余额不足，无法冲正");
-            }
+            legs.add(new BalanceLeg(platform.getId(), feeAmount, false,
+                    "平台服务费余额不足，无法冲正"));
             debits.add(new ReverseLeg(platform.getId(), AccountSubject.ACC_PLATFORM, feeAmount));
         }
         if (employerRefund > 0) {
-            FundAccount employer = deductUserBalance(employerId, AccountSubject.ACC_AVAIL,
-                    employerRefund, "雇主可用余额不足，无法冲正");
+            FundAccount employer = getOrCreateUserAccount(employerId, AccountSubject.ACC_AVAIL);
+            legs.add(new BalanceLeg(employer.getId(), employerRefund, false,
+                    "雇主可用余额不足，无法冲正"));
             debits.add(new ReverseLeg(employer.getId(), AccountSubject.ACC_AVAIL, employerRefund));
         }
         FundAccount transit = getOrCreateSystemAccount(AccountSubject.ACC_TRANSIT);
-        increase(transit.getId(), total);
+        legs.add(new BalanceLeg(transit.getId(), total, true, null));
+
+        applyLegsInAccountIdOrder(legs);
         return new PayoutReverse(transit.getId(), total, List.copyOf(debits));
     }
 
@@ -517,11 +513,50 @@ public class FundAccountService {
      * {@link FundLedgerGuard} 看不出来——这就是它不再报错的原因。</p>
      */
     private void increase(Long accountId, long amount) {
-        int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
-                .eq(FundAccount::getId, accountId)
-                .setSql("balance = balance + " + amount));
+        applyLeg(new BalanceLeg(accountId, amount, true, null));
+    }
+
+    /**
+     * 一笔余额变动。
+     *
+     * @param accountId      账户 ID
+     * @param amount         金额（分）
+     * @param credit         true 为加、false 为减
+     * @param failureMessage 扣减失败时抛给调用方的消息；加款腿传 null
+     */
+    private record BalanceLeg(long accountId, long amount, boolean credit, String failureMessage) {
+    }
+
+    /**
+     * 按账户 ID 升序执行一组余额变动。
+     *
+     * <p>涉及多个账户的方法都走这里，取锁顺序才只有一处决定。任意两笔操作落在
+     * 同一组账户上时，都以同一个顺序取锁，不会形成 ABBA（Issue #6）。</p>
+     *
+     * <p>入参顺序不参与决定锁序，调用方按业务可读性排列即可。</p>
+     *
+     * @param legs 待执行的腿
+     */
+    private void applyLegsInAccountIdOrder(List<BalanceLeg> legs) {
+        legs.stream()
+                .sorted(Comparator.comparingLong(BalanceLeg::accountId))
+                .forEach(this::applyLeg);
+    }
+
+    private void applyLeg(BalanceLeg leg) {
+        LambdaUpdateWrapper<FundAccount> wrapper = new LambdaUpdateWrapper<FundAccount>()
+                .eq(FundAccount::getId, leg.accountId())
+                .setSql("balance = balance " + (leg.credit() ? "+" : "-") + leg.amount());
+        if (!leg.credit()) {
+            wrapper.ge(FundAccount::getBalance, leg.amount());
+        }
+        int rows = fundAccountMapper.update(null, wrapper);
         if (rows != 1) {
-            throw new IllegalStateException("余额入账失败，accountId=" + accountId + " rows=" + rows);
+            if (leg.credit()) {
+                throw new IllegalStateException(
+                        "余额入账失败，accountId=" + leg.accountId() + " rows=" + rows);
+            }
+            throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, leg.failureMessage());
         }
     }
 
