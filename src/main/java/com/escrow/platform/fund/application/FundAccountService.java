@@ -30,7 +30,9 @@ import java.util.List;
  * V2 单库单实例，条件更新 + 库层 {@code ck_fund_account_balance} 已是双保险。</p>
  *
  * <p>账户按需创建（10A）：先查、无则插，插入撞唯一键（并发）则回查。
- * 生成列 {@code owner_user_id} / {@code system_subject} 不映射进实体，查询用普通列。</p>
+ * 回查必须用当前读——进入创建流程时本事务已经读过一次，快照早于并发插入的提交，
+ * 普通读会看不到那一行。生成列 {@code owner_user_id} / {@code system_subject}
+ * 不映射进实体，查询用普通列。</p>
  *
  * <p>记账只经 {@link JournalService}；本类只改余额，不写分录。</p>
  *
@@ -122,9 +124,11 @@ public class FundAccountService {
             fundAccountMapper.insert(account);
             return account;
         } catch (DuplicateKeyException e) {
+            // 与用户账户同理：回查要当前读，否则并发首次取同一个系统账户时返回 null。
             return fundAccountMapper.selectOne(new LambdaQueryWrapper<FundAccount>()
                     .eq(FundAccount::getOwnerType, AccountOwnerType.SYSTEM)
-                    .eq(FundAccount::getSubject, subject));
+                    .eq(FundAccount::getSubject, subject)
+                    .last("FOR UPDATE"));
         }
     }
 
@@ -497,6 +501,21 @@ public class FundAccountService {
                 .eq(FundAccount::getSubject, subject));
     }
 
+    /**
+     * 按用户与科目查询账户，并对命中行加排他锁。
+     *
+     * <p>只用于撞唯一键之后的回查。普通查询读的是事务第一次一致性读时建立的快照，
+     * 看不到并发事务在快照建立之后提交的插入，回查会得到 null。加锁读不读快照，
+     * 取最新已提交版本，因此一定能看到那条导致撞键的行。</p>
+     */
+    private FundAccount selectUserAccountForUpdate(Long userId, AccountSubject subject) {
+        return fundAccountMapper.selectOne(new LambdaQueryWrapper<FundAccount>()
+                .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
+                .eq(FundAccount::getUserId, userId)
+                .eq(FundAccount::getSubject, subject)
+                .last("FOR UPDATE"));
+    }
+
     private FundAccount insertUserAccount(Long userId, AccountSubject subject) {
         FundAccount account = new FundAccount();
         account.setOwnerType(AccountOwnerType.USER);
@@ -508,8 +527,10 @@ public class FundAccountService {
             fundAccountMapper.insert(account);
             return account;
         } catch (DuplicateKeyException e) {
-            // 并发首次建账户：撞 uk_fund_account_user 后回查，禁止「先查后插」的判断式幂等
-            return selectUserAccount(userId, subject);
+            // 并发首次建账户：撞 uk_fund_account_user 后回查。
+            // 回查必须是当前读：本事务在进入这里之前已经做过一次 select，read view 已建立，
+            // 普通 select 看不到并发事务在快照之后提交的那一行，会返回 null，调用方取 id 时空指针。
+            return selectUserAccountForUpdate(userId, subject);
         }
     }
 
