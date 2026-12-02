@@ -453,20 +453,28 @@ public class FundAccountService {
             throw new ApiException(ErrorCode.INVALID_PARAMETER, "差额为 0，无需调整");
         }
         long amount = Math.abs(delta);
-        if (delta > 0) {
-            FundAccount worker = deductUserBalance(workerId, AccountSubject.ACC_AVAIL, amount,
-                    "劳动者可用余额不足，无法调整差额");
-            FundAccount employer = getOrCreateUserAccount(employerId, AccountSubject.ACC_AVAIL);
-            increase(employer.getId(), amount);
-            return new Transfer(worker.getId(), AccountSubject.ACC_AVAIL,
-                    employer.getId(), AccountSubject.ACC_AVAIL);
-        }
-        FundAccount employer = deductUserBalance(employerId, AccountSubject.ACC_AVAIL, amount,
-                "雇主可用余额不足，无法调整差额");
         FundAccount worker = getOrCreateUserAccount(workerId, AccountSubject.ACC_AVAIL);
-        increase(worker.getId(), amount);
-        return new Transfer(employer.getId(), AccountSubject.ACC_AVAIL,
-                worker.getId(), AccountSubject.ACC_AVAIL);
+        FundAccount employer = getOrCreateUserAccount(employerId, AccountSubject.ACC_AVAIL);
+
+        // 腿的加入顺序按业务方向写（delta > 0 是劳动者付给雇主），不决定锁序；
+        // 实际执行顺序由 applyLegsInAccountIdOrder 按账户 ID 决定。
+        FundAccount from;
+        FundAccount to;
+        List<BalanceLeg> legs = new java.util.ArrayList<>(2);
+        if (delta > 0) {
+            from = worker;
+            to = employer;
+            legs.add(new BalanceLeg(worker.getId(), amount, false, "劳动者可用余额不足，无法调整差额"));
+            legs.add(new BalanceLeg(employer.getId(), amount, true, null));
+        } else {
+            from = employer;
+            to = worker;
+            legs.add(new BalanceLeg(worker.getId(), amount, true, null));
+            legs.add(new BalanceLeg(employer.getId(), amount, false, "雇主可用余额不足，无法调整差额"));
+        }
+        applyLegsInAccountIdOrder(legs);
+        return new Transfer(from.getId(), AccountSubject.ACC_AVAIL,
+                to.getId(), AccountSubject.ACC_AVAIL);
     }
 
     private FundAccount deductUserBalance(Long userId, AccountSubject subject, long amount,
