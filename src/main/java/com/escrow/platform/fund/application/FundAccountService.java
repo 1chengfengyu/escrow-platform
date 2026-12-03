@@ -63,6 +63,10 @@ public class FundAccountService {
      * 三处会把余额不足一并计入，那是正常业务拒绝，抛的也是明确的 409。只有
      * {@code scene=leg_credit} 的零行指向系统异常（账户不存在或 id 传错），应恒为 0。
      * 看这个指标要按 scene 分开读，混在一起看没有意义。</p>
+     *
+     * <p>freeze / refund / deduct 的零行无法再区分「账户不存在」与「余额不足」：
+     * 条件更新的 where 里只有 id 与 balance，影响 0 行两种原因都在里面。要区分得先查
+     * 一次再更新，多一次往返，不值得——账户不存在属于 id 传错，正常链路不会走到。</p>
      */
     private final MeterRegistry meterRegistry;
 

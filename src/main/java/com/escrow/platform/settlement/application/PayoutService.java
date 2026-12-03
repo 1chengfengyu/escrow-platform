@@ -99,7 +99,11 @@ public class PayoutService {
     }
 
     /**
-     * 记录一次打款分发的去向。
+     * 记录一次打款分发产生的结果事件。
+     *
+     * <p>粒度是事件，不是单据：模拟重复回调的单子会先记 {@code success} 再记
+     * {@code duplicate}，同一张单产生两条。要统计「分发过多少次」不能把各 result
+     * 相加，那个数是事件数；单据数看 {@code payout_order} 的状态分布。</p>
      *
      * @param result skipped / success / duplicate / amount_mismatch / fail / unknown / store_error
      */
