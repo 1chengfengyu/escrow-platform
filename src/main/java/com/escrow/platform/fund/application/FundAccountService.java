@@ -13,6 +13,7 @@ import com.escrow.platform.fund.domain.JournalDirection;
 import com.escrow.platform.fund.domain.JournalEventType;
 import com.escrow.platform.fund.domain.JournalTriggerType;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -55,6 +56,7 @@ public class FundAccountService {
     private final FundAccountMapper fundAccountMapper;
     private final JournalService journalService;
     private final FundLedgerGuard fundLedgerGuard;
+    private final MeterRegistry meterRegistry;
 
     /**
      * 一次余额搬运涉及的两个账户（借方 = 流出，贷方 = 流入）。
@@ -177,6 +179,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.failed", "scene", "freeze").increment();
             throw new ApiException(ErrorCode.INSUFFICIENT_BALANCE, INSUFFICIENT_MESSAGE);
         }
 
@@ -208,6 +211,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.failed", "scene", "refund").increment();
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, FROZEN_NOT_ENOUGH_MESSAGE);
         }
 
@@ -489,6 +493,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.failed", "scene", "deduct").increment();
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, insufficientMessage);
         }
         return account;
@@ -581,6 +586,10 @@ public class FundAccountService {
         }
         int rows = fundAccountMapper.update(null, wrapper);
         if (rows != 1) {
+            // leg_debit 是正常的业务拒绝（余额不足）；leg_credit 意味着账户不存在或 id 传错，
+            // 属于系统异常，应恒为 0。两者分开计数，避免把 bug 混进正常拒绝里。
+            meterRegistry.counter("fund.condition_update.failed", "scene",
+                    leg.credit() ? "leg_credit" : "leg_debit").increment();
             if (leg.credit()) {
                 throw new IllegalStateException(
                         "余额入账失败，accountId=" + leg.accountId() + " rows=" + rows);

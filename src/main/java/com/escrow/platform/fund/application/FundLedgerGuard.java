@@ -5,6 +5,8 @@ import com.escrow.platform.fund.domain.AccountOwnerType;
 import com.escrow.platform.fund.domain.AccountSubject;
 import com.escrow.platform.fund.domain.FundAccount;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,23 +29,39 @@ import java.util.List;
 public class FundLedgerGuard {
 
     private final FundAccountMapper fundAccountMapper;
+    private final MeterRegistry meterRegistry;
 
     /**
      * 校验六科目恒等式。
+     *
+     * <p>顺带记录两个指标：耗时（{@code fund.ledger.assert.duration}）与不平次数
+     * （{@code fund.ledger.assert.failure}）。耗时取全表聚合这一次查询，账户量级决定它；
+     * 不平次数应恒为 0，一旦非 0 说明账务已经漂移。</p>
+     *
+     * <p>标签只放 {@code scene}，不放 {@code bizNo}——后者每笔不同，会把时间序列基数打爆。</p>
      *
      * @param scene 场景标识（日志用，如 ACCEPT / PAYOUT / RECHARGE）
      * @param bizNo 业务单据号（日志用）
      * @throws IllegalStateException 恒等式不平衡（事务必须回滚）
      */
     public void assertBalanced(String scene, String bizNo) {
-        Totals totals = totals();
-        if (!totals.balanced()) {
-            log.error("资金恒等式不平衡 scene={} bizNo={} issued={} total={} user={} system={}",
-                    scene, bizNo, totals.issued(), totals.total(), totals.user(), totals.system());
-            throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
-                    + " issued=" + totals.issued() + " total=" + totals.total());
+        Timer.Sample sample = Timer.start(meterRegistry);
+        try {
+            Totals totals = totals();
+            if (!totals.balanced()) {
+                meterRegistry.counter("fund.ledger.assert.failure", "scene", scene).increment();
+                log.error("资金恒等式不平衡 scene={} bizNo={} issued={} total={} user={} system={}",
+                        scene, bizNo, totals.issued(), totals.total(), totals.user(), totals.system());
+                throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
+                        + " issued=" + totals.issued() + " total=" + totals.total());
+            }
+            log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
+        } finally {
+            sample.stop(Timer.builder("fund.ledger.assert.duration")
+                    .tag("scene", scene)
+                    .publishPercentileHistogram()
+                    .register(meterRegistry));
         }
-        log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
     }
 
     /**

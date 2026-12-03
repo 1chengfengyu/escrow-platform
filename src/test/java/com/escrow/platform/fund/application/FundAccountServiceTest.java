@@ -13,6 +13,8 @@ import com.escrow.platform.fund.domain.JournalDirection;
 import com.escrow.platform.fund.domain.JournalEventType;
 import com.escrow.platform.fund.domain.JournalTriggerType;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -20,6 +22,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.util.List;
@@ -54,6 +57,13 @@ class FundAccountServiceTest {
 
     @Mock
     private FundLedgerGuard fundLedgerGuard;
+
+    /**
+     * 用真实的注册表而不是 mock：失败分支里会调用 {@code counter(...).increment()}，
+     * mock 返回 null 会让断言变成 NullPointerException，掩盖真正的业务码。
+     */
+    @Spy
+    private MeterRegistry meterRegistry = new SimpleMeterRegistry();
 
     @InjectMocks
     private FundAccountService fundAccountService;
