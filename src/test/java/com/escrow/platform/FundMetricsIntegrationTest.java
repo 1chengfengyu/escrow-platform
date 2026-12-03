@@ -82,19 +82,24 @@ class FundMetricsIntegrationTest {
         assertThat(after.totalTime(java.util.concurrent.TimeUnit.NANOSECONDS)).isPositive();
     }
 
-    /** 余额不足的冻结应让 condition_update.failed{scene=freeze} 加一。 */
+    /**
+     * 余额不足的冻结会让 {@code condition_update.zero_rows{scene=freeze}} 加一。
+     *
+     * <p>这条用例同时固定了该指标的语义边界：它数的是「更新影响 0 行」这个事实，
+     * 而不是「出错了」。余额不足是正常业务拒绝，同样会走到这里。</p>
+     */
     @Test
-    void insufficientFreezeShouldIncrementConditionUpdateFailed() {
-        Counter before = meterRegistry.find("fund.condition_update.failed")
+    void insufficientFreezeShouldIncrementConditionUpdateZeroRows() {
+        Counter before = meterRegistry.find("fund.condition_update.zero_rows")
                 .tag("scene", "freeze").counter();
         double countBefore = before == null ? 0.0 : before.count();
 
         assertThatThrownBy(() -> fundAccountService.freeze(USER_ID, 999_999L))
                 .isInstanceOf(ApiException.class);
 
-        Counter after = meterRegistry.find("fund.condition_update.failed")
+        Counter after = meterRegistry.find("fund.condition_update.zero_rows")
                 .tag("scene", "freeze").counter();
-        assertThat(after).as("条件更新失败必须有 scene=freeze 的计数").isNotNull();
+        assertThat(after).as("零行更新必须有 scene=freeze 的计数").isNotNull();
         assertThat(after.count()).isEqualTo(countBefore + 1.0);
     }
 
