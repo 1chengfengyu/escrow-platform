@@ -1,6 +1,7 @@
 package com.escrow.platform.task.infrastructure.cache;
 
 import com.escrow.platform.common.config.CacheConfig;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
@@ -28,6 +29,10 @@ import java.util.function.Supplier;
  * <p>击穿保护：同一 {@code taskId} 的并发回源只放一个线程查 DB，其余等待结果；
  * 等待超过 200ms 的线程直接自行查 DB，避免被慢查询拖死。</p>
  *
+ * <p>可观测性：每次 {@link #get(Long, Supplier)} 记一次
+ * {@code cache.task_detail.lookup{layer}}，layer 取 local / remote / remote_missing / database。
+ * 三层各自的占比用这四个计数之和做分母，不需要另埋总数。</p>
+ *
  * @since V2
  */
 @Slf4j
@@ -46,6 +51,7 @@ public class TaskDetailCache {
     private final TaskDetailCacheStore localStore;
     private final TaskDetailCacheStore remoteStore;
     private final TaskDetailCacheEvictionBroadcaster evictionBroadcaster;
+    private final MeterRegistry meterRegistry;
 
     /** 同 key 回源协调表：值为正在加载的 future。 */
     private final ConcurrentHashMap<Long, CompletableFuture<TaskDetailSnapshot>> inFlight =
@@ -54,10 +60,12 @@ public class TaskDetailCache {
     public TaskDetailCache(
             @Qualifier("caffeineTaskDetailCacheStore") TaskDetailCacheStore localStore,
             @Qualifier("redisTaskDetailCacheStore") TaskDetailCacheStore remoteStore,
-            TaskDetailCacheEvictionBroadcaster evictionBroadcaster) {
+            TaskDetailCacheEvictionBroadcaster evictionBroadcaster,
+            MeterRegistry meterRegistry) {
         this.localStore = localStore;
         this.remoteStore = remoteStore;
         this.evictionBroadcaster = evictionBroadcaster;
+        this.meterRegistry = meterRegistry;
     }
 
     /**
@@ -70,19 +78,39 @@ public class TaskDetailCache {
     public TaskDetailSnapshot get(Long taskId, Supplier<TaskDetailSnapshot> loader) {
         TaskDetailSnapshot local = lookupLocal(taskId);
         if (local != null) {
+            countLookup("local");
             return local;
         }
 
         TaskDetailCacheStore.Lookup remote = lookupRemote(taskId);
         if (remote.hit()) {
             if (remote.missing()) {
+                countLookup("remote_missing");
                 return null;
             }
             storeLocal(taskId, remote.snapshot());
+            countLookup("remote");
             return remote.snapshot();
         }
 
+        countLookup("database");
         return loadWithSingleFlight(taskId, loader);
+    }
+
+    /**
+     * 记录本次读取最终由哪一层给出答案。
+     *
+     * <p>把「命中」与「空值命中」分开：空值命中也是有效响应（避免打穿到 DB），
+     * 但它和命中真实快照对缓存的含义不同，混在一起会让命中率虚高。</p>
+     *
+     * @param layer {@code local} / {@code remote} / {@code remote_missing} / {@code database}
+     */
+    private void countLookup(String layer) {
+        try {
+            meterRegistry.counter("cache.task_detail.lookup", "layer", layer).increment();
+        } catch (RuntimeException e) {
+            log.warn("缓存命中计数失败，layer={}", layer, e);
+        }
     }
 
     /**

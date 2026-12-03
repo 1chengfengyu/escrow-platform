@@ -2,6 +2,7 @@ package com.escrow.platform.task.infrastructure.cache;
 
 import com.escrow.platform.common.config.CacheConfig;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -49,7 +50,7 @@ class TaskDetailCacheTest {
         local = new InMemoryTaskDetailCacheStore();
         remote = new InMemoryTaskDetailCacheStore();
         broadcasts = new ArrayList<>();
-        cache = new TaskDetailCache(local, remote, broadcasts::add);
+        cache = new TaskDetailCache(local, remote, broadcasts::add, new SimpleMeterRegistry());
     }
 
     /** 重复读同一任务只回源一次。 */
@@ -183,7 +184,8 @@ class TaskDetailCacheTest {
     @Test
     void remoteFailureShouldFallBackToLoader() {
         TaskDetailCache degrading =
-                new TaskDetailCache(local, new ThrowingTaskDetailCacheStore(), taskId -> { });
+                new TaskDetailCache(local, new ThrowingTaskDetailCacheStore(), taskId -> { },
+                        new SimpleMeterRegistry());
         AtomicInteger loads = new AtomicInteger();
 
         TaskDetailSnapshot got = degrading.get(1L, () -> {

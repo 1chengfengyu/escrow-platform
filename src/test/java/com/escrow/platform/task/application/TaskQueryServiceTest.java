@@ -18,6 +18,7 @@ import com.escrow.platform.task.domain.SlotStatus;
 import com.escrow.platform.task.domain.Task;
 import com.escrow.platform.task.domain.TaskDisplayStatus;
 import com.escrow.platform.task.domain.TaskSearchCriteria;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.escrow.platform.task.domain.TaskSlot;
 import com.escrow.platform.task.infrastructure.cache.InMemoryTaskDetailCacheStore;
 import com.escrow.platform.task.infrastructure.cache.TaskDetailCache;
@@ -102,7 +103,8 @@ class TaskQueryServiceTest {
     @BeforeEach
     void setUp() {
         taskDetailCache = new TaskDetailCache(
-                new InMemoryTaskDetailCacheStore(), new InMemoryTaskDetailCacheStore(), taskId -> { });
+                new InMemoryTaskDetailCacheStore(), new InMemoryTaskDetailCacheStore(),
+                taskId -> { }, new SimpleMeterRegistry());
         service = new TaskQueryService(taskMapper, taskSlotMapper, taskDetailCache, escrowService,
                 openDisputeQuery);
     }
@@ -489,7 +491,8 @@ class TaskQueryServiceTest {
     @Test
     void detailShouldStillReturnWhenCacheStoreThrows() {
         TaskDetailCache degrading = new TaskDetailCache(
-                new InMemoryTaskDetailCacheStore(), new ThrowingTaskDetailCacheStore(), taskId -> { });
+                new InMemoryTaskDetailCacheStore(), new ThrowingTaskDetailCacheStore(),
+                taskId -> { }, new SimpleMeterRegistry());
         TaskQueryService degradedService =
                 new TaskQueryService(taskMapper, taskSlotMapper, degrading, escrowService,
                         openDisputeQuery);

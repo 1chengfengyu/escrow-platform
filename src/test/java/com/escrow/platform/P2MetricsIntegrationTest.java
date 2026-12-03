@@ -1,0 +1,143 @@
+package com.escrow.platform;
+
+import com.escrow.platform.settlement.application.PayoutAdminService;
+import com.escrow.platform.settlement.application.PayoutService;
+import com.escrow.platform.settlement.domain.PayoutOrder;
+import com.escrow.platform.settlement.domain.PayoutStatus;
+import com.escrow.platform.settlement.infrastructure.mapper.PayoutOrderMapper;
+import com.escrow.platform.task.infrastructure.cache.TaskDetailCache;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * P2 后半段的四个指标是否真的产出数据：缓存层级、打款去向、卡死补偿、人工积压。
+ *
+ * <p>断言一律用「执行前后做差」而不是绝对值——同一个 Spring 上下文里其他用例
+ * 会累加同一批指标，写死数字只会互相干扰。</p>
+ *
+ * <p>缓存那条用 {@code loader} 返回 {@code null} 来触发两条路径：首次回源记
+ * {@code database} 并写入空值标记，第二次由空值标记拦下记 {@code remote_missing}。
+ * 这样不需要构造 {@code TaskDetailSnapshot}（它字段多且与观察者投影相关）。</p>
+ *
+ * @since P2
+ */
+@SpringBootTest
+@ActiveProfiles("test")
+@EnabledIfEnvironmentVariable(named = "ESCROW_IT", matches = "true")
+class P2MetricsIntegrationTest {
+
+    /** 自动插入的打款单前缀，用于清理。 */
+    private static final String REQUEST_PREFIX = "IT-STUCK-";
+
+    @Autowired
+    private TaskDetailCache taskDetailCache;
+    @Autowired
+    private PayoutService payoutService;
+    @Autowired
+    private PayoutAdminService payoutAdminService;
+    @Autowired
+    private PayoutOrderMapper payoutOrderMapper;
+    @Autowired
+    private MeterRegistry meterRegistry;
+
+    private final List<Long> insertedPayoutIds = new ArrayList<>();
+
+    @AfterEach
+    void cleanUp() {
+        for (Long id : insertedPayoutIds) {
+            payoutOrderMapper.deleteById(id);
+        }
+        insertedPayoutIds.clear();
+    }
+
+    /** 首次回源记 database，第二次被空值标记拦下记 remote_missing。 */
+    @Test
+    void cacheLookupShouldRecordDatabaseThenRemoteMissing() {
+        long taskId = 8_800_000_000L + Math.abs(System.nanoTime() % 100_000L);
+        double databaseBefore = lookupCount("database");
+        double remoteMissingBefore = lookupCount("remote_missing");
+
+        assertThat(taskDetailCache.get(taskId, () -> null)).isNull();
+        assertThat(lookupCount("database")).as("首次读取应记 database").isEqualTo(databaseBefore + 1);
+
+        assertThat(taskDetailCache.get(taskId, () -> null)).isNull();
+        assertThat(lookupCount("remote_missing")).as("空值标记命中应记 remote_missing")
+                .isEqualTo(remoteMissingBefore + 1);
+    }
+
+    /** 抢占不到执行权（单据不存在）必须记 skipped，且不调用通道。 */
+    @Test
+    void dispatchOnMissingPayoutShouldCountSkipped() {
+        double before = dispatchCount("skipped");
+
+        boolean confirmed = payoutService.dispatch(999_999_999_001L);
+
+        assertThat(confirmed).isFalse();
+        assertThat(dispatchCount("skipped")).isEqualTo(before + 1);
+    }
+
+    /** 执行中超期的单子被扫到，必须让 recovery 计数增加。 */
+    @Test
+    void stuckExecutingShouldIncrementRecovered() {
+        long payoutId = 7_700_000_000L + Math.abs(System.nanoTime() % 100_000L);
+        PayoutOrder stuck = new PayoutOrder();
+        stuck.setId(payoutId);
+        stuck.setSettlementId(9_900_000L + Math.abs(payoutId % 1000L));
+        stuck.setRequestNo(REQUEST_PREFIX + payoutId);
+        stuck.setAttemptSeq(1);
+        stuck.setAmount(100L);
+        stuck.setStatus(PayoutStatus.PAYOUT_EXECUTING);
+        stuck.setStatusEnteredAt(LocalDateTime.now().minusMinutes(30));
+        payoutOrderMapper.insert(stuck);
+        insertedPayoutIds.add(payoutId);
+
+        double before = counterValue("payout.stuck.recovered");
+
+        int recovered = payoutService.recoverStuck(100);
+
+        assertThat(recovered).isGreaterThanOrEqualTo(1);
+        assertThat(counterValue("payout.stuck.recovered")).isGreaterThanOrEqualTo(before + 1);
+        assertThat(payoutOrderMapper.selectById(payoutId).getStatus())
+                .as("卡死补偿只转待查证，不得重发")
+                .isEqualTo(PayoutStatus.PAYOUT_PENDING_VERIFICATION);
+    }
+
+    /** 人工积压 Gauge 必须已注册，且值等于当前待人工单数。 */
+    @Test
+    void manualReviewGaugeShouldReflectCurrentCount() {
+        Gauge gauge = meterRegistry.find("payout.pending_manual").gauge();
+
+        assertThat(gauge).as("payout.pending_manual 必须由 MeterBinder 注册").isNotNull();
+        assertThat(gauge.value()).isEqualTo((double) payoutAdminService.countManualReview());
+    }
+
+    private double lookupCount(String layer) {
+        Counter counter = meterRegistry.find("cache.task_detail.lookup")
+                .tag("layer", layer).counter();
+        return counter == null ? 0.0 : counter.count();
+    }
+
+    private double dispatchCount(String result) {
+        Counter counter = meterRegistry.find("payout.dispatch")
+                .tag("result", result).counter();
+        return counter == null ? 0.0 : counter.count();
+    }
+
+    private double counterValue(String name) {
+        Counter counter = meterRegistry.find(name).counter();
+        return counter == null ? 0.0 : counter.count();
+    }
+}
