@@ -64,6 +64,15 @@ class TaskQueryServiceTest {
             new LoginUser(2002L, "13900139000", UserRole.WORKER, IdentityType.WORKER);
     private static final Long TASK_ID = 2000001L;
 
+    /**
+     * 任务时间窗取相对当前时间。写死绝对日期会让"未到期"的前提随日历失效：
+     * 过了那一天，{@code TaskQueryService.java:198} 的收口判定翻成 true，
+     * 断言 TASK_RECRUITING 的用例就会在没有任何代码改动的情况下变红。
+     * "已过期"那条用例自己用 {@code now().minusMinutes(1)} 覆盖，不依赖这里。
+     */
+    private static final LocalDateTime BASE_START = LocalDateTime.now().plusDays(1).withNano(0);
+    private static final LocalDateTime BASE_END = LocalDateTime.now().plusDays(2).withNano(0);
+
     @Mock
     private TaskMapper taskMapper;
 
@@ -129,8 +138,8 @@ class TaskQueryServiceTest {
         assertThat(item.category()).isEqualTo("地推");
         assertThat(item.unitPrice()).isEqualTo(5000L);
         assertThat(item.workLocation()).isEqualTo("北京");
-        assertThat(item.startTime()).isEqualTo(LocalDateTime.of(2026, 12, 1, 9, 0));
-        assertThat(item.endTime()).isEqualTo(LocalDateTime.of(2026, 12, 2, 18, 0));
+        assertThat(item.startTime()).isEqualTo(BASE_START);
+        assertThat(item.endTime()).isEqualTo(BASE_END);
         assertThat(item.publishedAt()).isEqualTo(LocalDateTime.of(2026, 11, 20, 10, 0));
         assertThat(item.remainingSlots()).isEqualTo(2);
         assertThat(item.hasOpenDispute()).isFalse();
@@ -564,8 +573,8 @@ class TaskQueryServiceTest {
         row.setCategory("地推");
         row.setUnitPrice(5000L);
         row.setWorkLocation("北京");
-        row.setStartTime(LocalDateTime.of(2026, 12, 1, 9, 0));
-        row.setEndTime(LocalDateTime.of(2026, 12, 2, 18, 0));
+        row.setStartTime(BASE_START);
+        row.setEndTime(BASE_END);
         row.setPublishedAt(LocalDateTime.of(2026, 11, 20, 10, 0));
         row.setRemainingSlots(2);
         row.setHasOpenDispute(false);
@@ -594,8 +603,8 @@ class TaskQueryServiceTest {
         task.setCategory("地推");
         task.setUnitPrice(5000L);
         task.setSlotCount(2);
-        task.setStartTime(LocalDateTime.of(2026, 12, 1, 9, 0));
-        task.setEndTime(LocalDateTime.of(2026, 12, 2, 18, 0));
+        task.setStartTime(BASE_START);
+        task.setEndTime(BASE_END);
         task.setWorkLocation("北京");
         task.setSettlementNote("验收后结算");
         task.setCancelledAt(null);
