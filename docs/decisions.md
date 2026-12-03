@@ -268,3 +268,25 @@ Caffeine 本地层在单实例部署下没有一致性问题。多实例部署�
 - 关键词检索用 `LIKE '%kw%'`，数据量上来后需要全文索引或搜索引擎。
 - 任务详情缓存为进程内 + Redis 两级，跨实例一致性依赖 TTL。
 - 集成测试需要真实 MySQL/Redis，默认跳过，由 CI 的 integration job 单独执行。
+
+## 七、可观测性
+
+### #53 测试上下文默认关闭指标导出
+
+`@SpringBootTest` 的测试类如果没有 `@AutoConfigureObservability`，Spring Boot 的测试支持会向测试上下文注入 `management.defaults.metrics.export.enabled=false`（属性源名为 `test`）。条件评估报告里对应的一行是 `management.defaults.metrics.export.enabled is considered false`。
+
+后果是 `PrometheusMeterRegistry` 根本不被创建，注入得到的 `MeterRegistry` 是 `SimpleMeterRegistry`，强转 `PrometheusMeterRegistry` 抛 `ClassCastException`。需要抓取文本或断言端点行为的测试类必须显式加 `@AutoConfigureObservability`。
+
+这一点顺带说明了一条一直通过、但什么也没证明的断言。`FundMetricsIntegrationTest.prometheusEndpointShouldRequireAuthentication` 断言 `/actuator/prometheus` 返回 `401`，看着像"端点存在且受保护"，而当时端点根本没有注册：安全过滤链在路由之前就拦掉了未认证请求，路径存不存在都返回 `401`。这条用例本身保留，它要验证的"未认证不可读"是成立的；但它不能用来证明端点在。能证明端点存在的只有抓到文本这一步——把注入的 `MeterRegistry` 强转成 `PrometheusMeterRegistry` 并调 `scrape()`，转不过去就说明注册表根本不是 Prometheus 的。凡是拿状态码证明端点存在的用例，都要先确认端点真的注册了。
+
+指标存在性的断言也不要数抓取结果的行数。一个 Counter 输出 `_total` 与 `_created` 两行、一个 Timer 输出 `_count/_sum/_max` 三行，数行数只要埋三个指标就能凑够八行，判据与指标个数无关。按家族名逐个点名。
+
+### #54 指标缺失与指标为 0 是两种状态
+
+Micrometer 的 `registry.counter(name, tags)` 在调用的那一刻就完成注册，注册过的 Counter 即使一次都没有 `increment()`，抓取结果里也会出现该行且计数为 0。
+
+但注册发生在代码**走到** `counter()` 的那一刻。只在失败分支里埋点时，从未失败过的场景从来没有建过这个指标，抓取结果里是整行缺失。这两种情况在告警规则里写法不同：缺失要写 `absent()` 或 `unless`，为 0 用 `== 0`，互换会得到一条永远不触发或永远触发的规则。
+
+因此"失败才计数"语义的指标，成功路径也要调一次 `counter()`，只注册不 `increment()`，把"没出事"表达成 0 而不是缺失。落点见 `FundLedgerGuard.java:58-62`。
+
+反例是 `payout.dispatch` 这类按 `result` 分标签的指标：每个出口都会 `increment()`，无论走哪条分支指标都会出现，不需要额外登记。这条只适用于"只有失败时才有计数动作"的指标。

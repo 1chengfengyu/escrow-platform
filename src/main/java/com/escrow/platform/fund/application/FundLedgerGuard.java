@@ -55,8 +55,10 @@ public class FundLedgerGuard {
                 throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
                         + " issued=" + totals.issued() + " total=" + totals.total());
             }
-            // 成功路径也登记一次（不 increment）：Counter 是惰性创建的，只在失败时才建
-            // 会让「没出事」在抓取结果里表现为指标缺失而不是 0，两种情况的告警规则写法不同。
+            // 成功路径也必须调一次 counter()（不 increment）。Micrometer 在 counter() 这一句
+            // 就把指标注册进去了，问题在于这个调用只在失败分支里存在——没进过失败分支就没人
+            // 建过它，抓取结果里是整行缺失，不是 0。缺失要写 absent()，为 0 写 == 0，
+            // 两种告警规则不能互换，所以让成功路径把指标建出来。
             meterRegistry.counter("fund.ledger.assert.failure", "scene", scene);
             log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
         } finally {
