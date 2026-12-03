@@ -1,5 +1,7 @@
 package com.escrow.platform;
 
+import com.escrow.platform.common.error.ApiException;
+import com.escrow.platform.fund.application.FundAccountService;
 import com.escrow.platform.settlement.application.PayoutAdminService;
 import com.escrow.platform.settlement.application.PayoutService;
 import com.escrow.platform.settlement.domain.PayoutOrder;
@@ -9,11 +11,14 @@ import com.escrow.platform.task.infrastructure.cache.TaskDetailCache;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
@@ -21,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * P2 后半段的四个指标是否真的产出数据：缓存层级、打款去向、卡死补偿、人工积压。
@@ -34,8 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * @since P2
  */
-@SpringBootTest
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
+@AutoConfigureObservability
 @EnabledIfEnvironmentVariable(named = "ESCROW_IT", matches = "true")
 class P2MetricsIntegrationTest {
 
@@ -51,7 +58,11 @@ class P2MetricsIntegrationTest {
     @Autowired
     private PayoutOrderMapper payoutOrderMapper;
     @Autowired
+    private FundAccountService fundAccountService;
+    @Autowired
     private MeterRegistry meterRegistry;
+    @Autowired
+    private TestRestTemplate restTemplate;
 
     private final List<Long> insertedPayoutIds = new ArrayList<>();
 
@@ -92,17 +103,7 @@ class P2MetricsIntegrationTest {
     /** 执行中超期的单子被扫到，必须让 recovery 计数增加。 */
     @Test
     void stuckExecutingShouldIncrementRecovered() {
-        long payoutId = 7_700_000_000L + Math.abs(System.nanoTime() % 100_000L);
-        PayoutOrder stuck = new PayoutOrder();
-        stuck.setId(payoutId);
-        stuck.setSettlementId(9_900_000L + Math.abs(payoutId % 1000L));
-        stuck.setRequestNo(REQUEST_PREFIX + payoutId);
-        stuck.setAttemptSeq(1);
-        stuck.setAmount(100L);
-        stuck.setStatus(PayoutStatus.PAYOUT_EXECUTING);
-        stuck.setStatusEnteredAt(LocalDateTime.now().minusMinutes(30));
-        payoutOrderMapper.insert(stuck);
-        insertedPayoutIds.add(payoutId);
+        long payoutId = insertStuckOrder();
 
         double before = counterValue("payout.stuck.recovered");
 
@@ -122,6 +123,59 @@ class P2MetricsIntegrationTest {
 
         assertThat(gauge).as("payout.pending_manual 必须由 MeterBinder 注册").isNotNull();
         assertThat(gauge.value()).isEqualTo((double) payoutAdminService.countManualReview());
+    }
+
+    /**
+     * P2 的八个指标必须都出现在抓取结果里。
+     *
+     * <p>不照搬计划里的 {@code grep -c} 判据：那数的是输出行数不是指标数，
+     * 一个 Counter 输出 {@code _total} 与 {@code _created} 两行、Timer 输出
+     * {@code _count/_sum/_max} 三行，埋三个就能凑够八行。这里点名检查家族名。</p>
+     */
+    @Test
+    void allP2MetricsShouldBeExposed() {
+        long userId = 9_001_000L + Math.abs(System.nanoTime() % 1000L);
+        fundAccountService.recharge(userId, "P2-IT-" + System.nanoTime(), 100L);
+        assertThatThrownBy(() -> fundAccountService.freeze(userId, 999_999L))
+                .isInstanceOf(ApiException.class);
+
+        taskDetailCache.get(8_900_000_000L + Math.abs(System.nanoTime() % 100_000L), () -> null);
+        payoutService.dispatch(999_999_999_002L);
+        insertStuckOrder();
+        payoutService.recoverStuck(100);
+        restTemplate.getForEntity("/actuator/health", String.class);
+
+        String text = ((PrometheusMeterRegistry) meterRegistry).scrape();
+
+        assertThat(text).as("P2 的八个指标家族都要有输出").contains(
+                "fund_ledger_assert_duration_seconds",
+                "fund_ledger_assert_failure_total",
+                "fund_condition_update_zero_rows_total",
+                "cache_task_detail_lookup_total",
+                "payout_dispatch_total",
+                "payout_stuck_recovered_total",
+                "payout_pending_manual",
+                "http_server_requests_seconds");
+    }
+
+    /**
+     * 插入一条「执行中且账龄 30 分钟」的打款单，供卡死补偿扫到。
+     *
+     * @return 插入的 ID，测试结束后由 {@code cleanUp} 删除
+     */
+    private long insertStuckOrder() {
+        long payoutId = 7_600_000_000L + Math.abs(System.nanoTime() % 100_000L);
+        PayoutOrder stuck = new PayoutOrder();
+        stuck.setId(payoutId);
+        stuck.setSettlementId(9_800_000L + Math.abs(payoutId % 1000L));
+        stuck.setRequestNo(REQUEST_PREFIX + payoutId);
+        stuck.setAttemptSeq(1);
+        stuck.setAmount(100L);
+        stuck.setStatus(PayoutStatus.PAYOUT_EXECUTING);
+        stuck.setStatusEnteredAt(LocalDateTime.now().minusMinutes(30));
+        payoutOrderMapper.insert(stuck);
+        insertedPayoutIds.add(payoutId);
+        return payoutId;
     }
 
     private double lookupCount(String layer) {

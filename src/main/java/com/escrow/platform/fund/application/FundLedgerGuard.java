@@ -55,6 +55,9 @@ public class FundLedgerGuard {
                 throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
                         + " issued=" + totals.issued() + " total=" + totals.total());
             }
+            // 成功路径也登记一次（不 increment）：Counter 是惰性创建的，只在失败时才建
+            // 会让「没出事」在抓取结果里表现为指标缺失而不是 0，两种情况的告警规则写法不同。
+            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene);
             log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
         } finally {
             sample.stop(Timer.builder("fund.ledger.assert.duration")
