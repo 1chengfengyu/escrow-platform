@@ -80,7 +80,13 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        # prometheus 默认需要认证：/actuator/prometheus 不在 SecurityConfig 的放行列表里。
+        # 抓取方要带登录凭据；不为了「看得到数字」把内部指标开到公网。
+        include: health,info,prometheus
+  metrics:
+    tags:
+      # 所有指标统一带上应用名，多实例部署时能区分来源
+      application: escrow-platform
 
 # 构建产物自证版本：@project.version@ 由 Maven 资源过滤替换（docs/decisions.md #16）
 info:
