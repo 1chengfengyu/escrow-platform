@@ -4,10 +4,13 @@ import com.escrow.platform.settlement.domain.ChannelOutcome;
 import com.escrow.platform.settlement.domain.ChannelResult;
 import com.escrow.platform.settlement.domain.PaymentChannel;
 import com.escrow.platform.settlement.infrastructure.mapper.PayoutOrderMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -36,6 +39,10 @@ class PayoutServiceTest {
 
     @Mock
     private PayoutRuntimeConfig runtimeConfig;
+
+    /** 用真实 registry：用 @Mock 的话 counter() 返回 null，dispatch 里的计数会 NPE。 */
+    @Spy
+    private MeterRegistry meterRegistry = new SimpleMeterRegistry();
 
     @InjectMocks
     private PayoutService payoutService;

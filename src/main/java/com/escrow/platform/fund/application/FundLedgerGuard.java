@@ -5,6 +5,8 @@ import com.escrow.platform.fund.domain.AccountOwnerType;
 import com.escrow.platform.fund.domain.AccountSubject;
 import com.escrow.platform.fund.domain.FundAccount;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,23 +29,87 @@ import java.util.List;
 public class FundLedgerGuard {
 
     private final FundAccountMapper fundAccountMapper;
+    private final MeterRegistry meterRegistry;
 
     /**
      * 校验六科目恒等式。
+     *
+     * <p>顺带记录两个指标：耗时（{@code fund.ledger.assert.duration}）与不平次数
+     * （{@code fund.ledger.assert.failure}）。耗时取全表聚合这一次查询，账户量级决定它；
+     * 不平次数应恒为 0，一旦非 0 说明账务已经漂移。</p>
+     *
+     * <p>标签只放 {@code scene}，不放 {@code bizNo}——后者每笔不同，会把时间序列基数打爆。</p>
      *
      * @param scene 场景标识（日志用，如 ACCEPT / PAYOUT / RECHARGE）
      * @param bizNo 业务单据号（日志用）
      * @throws IllegalStateException 恒等式不平衡（事务必须回滚）
      */
     public void assertBalanced(String scene, String bizNo) {
-        Totals totals = totals();
-        if (!totals.balanced()) {
-            log.error("资金恒等式不平衡 scene={} bizNo={} issued={} total={} user={} system={}",
-                    scene, bizNo, totals.issued(), totals.total(), totals.user(), totals.system());
-            throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
-                    + " issued=" + totals.issued() + " total=" + totals.total());
+        Timer.Sample sample = startTimer();
+        try {
+            Totals totals = totals();
+            if (!totals.balanced()) {
+                countFailure(scene);
+                log.error("资金恒等式不平衡 scene={} bizNo={} issued={} total={} user={} system={}",
+                        scene, bizNo, totals.issued(), totals.total(), totals.user(), totals.system());
+                throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
+                        + " issued=" + totals.issued() + " total=" + totals.total());
+            }
+            // 成功路径也必须调一次 counter()（不 increment）。Micrometer 在 counter() 这一句
+            // 就把指标注册进去了，问题在于这个调用只在失败分支里存在——没进过失败分支就没人
+            // 建过它，抓取结果里是整行缺失，不是 0。缺失要写 absent()，为 0 写 == 0，
+            // 两种告警规则不能互换，所以让成功路径把指标建出来。
+            registerFailureCounter(scene);
+            log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
+        } finally {
+            stopTimer(sample, scene);
         }
-        log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
+    }
+
+    /**
+     * 下面四个方法负责埋点，一律吞掉自身异常。
+     *
+     * <p>它们都在资金事务内部执行。任何一个把异常抛出去，外层事务会跟着回滚，用户的一次
+     * 充值就失败在「记指标」上；{@code finally} 里的计时如果抛，还会把原始的业务异常盖掉，
+     * 让人看到一个 metrics 错误而不是「恒等式不平衡」。观测是旁路，出问题只许降级成一条 warn。</p>
+     */
+    private Timer.Sample startTimer() {
+        try {
+            return Timer.start(meterRegistry);
+        } catch (RuntimeException e) {
+            log.warn("恒等式耗时计时启动失败", e);
+            return null;
+        }
+    }
+
+    private void stopTimer(Timer.Sample sample, String scene) {
+        if (sample == null) {
+            return;
+        }
+        try {
+            sample.stop(Timer.builder("fund.ledger.assert.duration")
+                    .tag("scene", scene)
+                    .publishPercentileHistogram()
+                    .register(meterRegistry));
+        } catch (RuntimeException e) {
+            log.warn("恒等式耗时计时失败，scene={}", scene, e);
+        }
+    }
+
+    private void countFailure(String scene) {
+        try {
+            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene).increment();
+        } catch (RuntimeException e) {
+            log.warn("恒等式失败计数失败，scene={}", scene, e);
+        }
+    }
+
+    private void registerFailureCounter(String scene) {
+        try {
+            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene);
+        } catch (RuntimeException e) {
+            log.warn("恒等式失败计数登记失败，scene={}", scene, e);
+        }
     }
 
     /**

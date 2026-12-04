@@ -13,6 +13,7 @@ import com.escrow.platform.fund.domain.JournalDirection;
 import com.escrow.platform.fund.domain.JournalEventType;
 import com.escrow.platform.fund.domain.JournalTriggerType;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
@@ -55,6 +56,19 @@ public class FundAccountService {
     private final FundAccountMapper fundAccountMapper;
     private final JournalService journalService;
     private final FundLedgerGuard fundLedgerGuard;
+    /**
+     * 条件更新的零行计数统一记作 {@code fund.condition_update.zero_rows}，按 scene 区分。
+     *
+     * <p>它数的是「UPDATE 影响 0 行」这个事实，不是「出错了」。freeze / refund / deduct
+     * 三处会把余额不足一并计入，那是正常业务拒绝，抛的也是明确的 409。只有
+     * {@code scene=leg_credit} 的零行指向系统异常（账户不存在或 id 传错），应恒为 0。
+     * 看这个指标要按 scene 分开读，混在一起看没有意义。</p>
+     *
+     * <p>freeze / refund / deduct 的零行无法再区分「账户不存在」与「余额不足」：
+     * 条件更新的 where 里只有 id 与 balance，影响 0 行两种原因都在里面。要区分得先查
+     * 一次再更新，多一次往返，不值得——账户不存在属于 id 传错，正常链路不会走到。</p>
+     */
+    private final MeterRegistry meterRegistry;
 
     /**
      * 一次余额搬运涉及的两个账户（借方 = 流出，贷方 = 流入）。
@@ -177,6 +191,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.zero_rows", "scene", "freeze").increment();
             throw new ApiException(ErrorCode.INSUFFICIENT_BALANCE, INSUFFICIENT_MESSAGE);
         }
 
@@ -208,6 +223,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.zero_rows", "scene", "refund").increment();
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, FROZEN_NOT_ENOUGH_MESSAGE);
         }
 
@@ -489,6 +505,7 @@ public class FundAccountService {
                 .ge(FundAccount::getBalance, amount)
                 .setSql("balance = balance - " + amount));
         if (rows != 1) {
+            meterRegistry.counter("fund.condition_update.zero_rows", "scene", "deduct").increment();
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, insufficientMessage);
         }
         return account;
@@ -581,6 +598,10 @@ public class FundAccountService {
         }
         int rows = fundAccountMapper.update(null, wrapper);
         if (rows != 1) {
+            // leg_debit 是正常的业务拒绝（余额不足）；leg_credit 意味着账户不存在或 id 传错，
+            // 属于系统异常，应恒为 0。两者分开计数，避免把 bug 混进正常拒绝里。
+            meterRegistry.counter("fund.condition_update.zero_rows", "scene",
+                    leg.credit() ? "leg_credit" : "leg_debit").increment();
             if (leg.credit()) {
                 throw new IllegalStateException(
                         "余额入账失败，accountId=" + leg.accountId() + " rows=" + rows);

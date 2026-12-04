@@ -7,6 +7,7 @@ import com.escrow.platform.settlement.domain.PaymentChannel;
 import com.escrow.platform.settlement.domain.PayoutOrder;
 import com.escrow.platform.settlement.domain.PayoutStatus;
 import com.escrow.platform.settlement.infrastructure.mapper.PayoutOrderMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -37,6 +38,7 @@ public class PayoutService {
     private final PaymentChannel paymentChannel;
     private final PayoutOrderMapper payoutOrderMapper;
     private final PayoutRuntimeConfig runtimeConfig;
+    private final MeterRegistry meterRegistry;
 
     /**
      * 对一张打款单执行 T2 + T3。
@@ -47,6 +49,7 @@ public class PayoutService {
     public boolean dispatch(Long payoutId) {
         PayoutTxService.PayoutDispatch dispatch = payoutTxService.claimForDispatch(payoutId);
         if (dispatch == null) {
+            countDispatch("skipped");
             return false;
         }
         ChannelOutcome outcome;
@@ -62,8 +65,10 @@ public class PayoutService {
                 case SUCCESS -> {
                     if (outcome.matches(dispatch.amount())) {
                         payoutTxService.handleSuccess(payoutId, outcome.actualAmount());
+                        countDispatch("success");
                         if (outcome.duplicateCallback()) {
                             // 模拟通道重复投递：第二次必须被状态机与条件更新忽略，不得二次分账
+                            countDispatch("duplicate");
                             log.warn("模拟重复回调，再次落库 payoutId={} requestNo={}",
                                     payoutId, dispatch.requestNo());
                             payoutTxService.handleSuccess(payoutId, outcome.actualAmount());
@@ -71,16 +76,43 @@ public class PayoutService {
                         return true;
                     } else {
                         payoutTxService.handleAmountMismatch(payoutId, outcome.actualAmount());
+                        countDispatch("amount_mismatch");
                     }
                 }
-                case FAIL -> payoutTxService.handleFail(payoutId);
-                case TIMEOUT, LOST_RESPONSE -> payoutTxService.handleUnknown(payoutId, outcome.result());
+                case FAIL -> {
+                    payoutTxService.handleFail(payoutId);
+                    countDispatch("fail");
+                }
+                case TIMEOUT, LOST_RESPONSE -> {
+                    payoutTxService.handleUnknown(payoutId, outcome.result());
+                    countDispatch("unknown");
+                }
             }
         } catch (RuntimeException ex) {
+            // 落库本身失败：上面的分支计数此时还没加，单独记一笔，避免把「结果没落成」
+            // 算成对应分支的成功数。
+            countDispatch("store_error");
             // 通道可能已经出款，事务回滚后打款单仍是执行中；交给调度补偿转待查证，禁止重发。
             log.error("打款结果落库失败，留在执行中等待补偿 payoutId={}", payoutId, ex);
         }
         return false;
+    }
+
+    /**
+     * 记录一次打款分发产生的结果事件。
+     *
+     * <p>粒度是事件，不是单据：模拟重复回调的单子会先记 {@code success} 再记
+     * {@code duplicate}，同一张单产生两条。要统计「分发过多少次」不能把各 result
+     * 相加，那个数是事件数；单据数看 {@code payout_order} 的状态分布。</p>
+     *
+     * @param result skipped / success / duplicate / amount_mismatch / fail / unknown / store_error
+     */
+    private void countDispatch(String result) {
+        try {
+            meterRegistry.counter("payout.dispatch", "result", result).increment();
+        } catch (RuntimeException e) {
+            log.warn("打款结果计数失败，result={}", result, e);
+        }
     }
 
     /**
@@ -118,9 +150,19 @@ public class PayoutService {
         for (PayoutOrder order : orders) {
             if (payoutTxService.markStuckUnknown(order.getId(), runtimeConfig.stuckCutoff())) {
                 recovered++;
+                countStuckRecovered();
             }
         }
         return recovered;
+    }
+
+    /** 记录一次「执行中」超时被转待查证。该值反映补偿机制的触发频率。 */
+    private void countStuckRecovered() {
+        try {
+            meterRegistry.counter("payout.stuck.recovered").increment();
+        } catch (RuntimeException e) {
+            log.warn("卡死补偿计数失败", e);
+        }
     }
 
     private static int safeLimit(int limit) {
