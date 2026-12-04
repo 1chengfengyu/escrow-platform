@@ -87,6 +87,10 @@ class P2MetricsIntegrationTest {
         assertThat(taskDetailCache.get(taskId, () -> null)).isNull();
         assertThat(lookupCount("remote_missing")).as("空值标记命中应记 remote_missing")
                 .isEqualTo(remoteMissingBefore + 1);
+        // 只断言 remote_missing 加一是不够的：实现若在空值命中后又记了一次 database，
+        // 那条断言照样绿。「第二次不回源」才是要固定的事实，所以 database 不许再涨。
+        assertThat(lookupCount("database")).as("空值标记命中后不得再回源")
+                .isEqualTo(databaseBefore + 1);
     }
 
     /** 抢占不到执行权（单据不存在）必须记 skipped，且不调用通道。 */
@@ -156,6 +160,11 @@ class P2MetricsIntegrationTest {
                 "payout_stuck_recovered_total",
                 "payout_pending_manual",
                 "http_server_requests_seconds");
+
+        // application.yml 里 management.metrics.tags.application 这行配置没有别的覆盖点：
+        // 属性名写错时指标照常产出，只是缺少区分实例的标签，没有断言就查不出来。
+        assertThat(text).as("公共标签 application 必须出现在每个指标上")
+                .contains("application=\"escrow-platform\"");
     }
 
     /**
