@@ -45,11 +45,11 @@ public class FundLedgerGuard {
      * @throws IllegalStateException 恒等式不平衡（事务必须回滚）
      */
     public void assertBalanced(String scene, String bizNo) {
-        Timer.Sample sample = Timer.start(meterRegistry);
+        Timer.Sample sample = startTimer();
         try {
             Totals totals = totals();
             if (!totals.balanced()) {
-                meterRegistry.counter("fund.ledger.assert.failure", "scene", scene).increment();
+                countFailure(scene);
                 log.error("资金恒等式不平衡 scene={} bizNo={} issued={} total={} user={} system={}",
                         scene, bizNo, totals.issued(), totals.total(), totals.user(), totals.system());
                 throw new IllegalStateException("资金恒等式不平衡 scene=" + scene + " bizNo=" + bizNo
@@ -59,13 +59,56 @@ public class FundLedgerGuard {
             // 就把指标注册进去了，问题在于这个调用只在失败分支里存在——没进过失败分支就没人
             // 建过它，抓取结果里是整行缺失，不是 0。缺失要写 absent()，为 0 写 == 0，
             // 两种告警规则不能互换，所以让成功路径把指标建出来。
-            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene);
+            registerFailureCounter(scene);
             log.debug("资金恒等式通过 scene={} bizNo={} total={}", scene, bizNo, totals.total());
         } finally {
+            stopTimer(sample, scene);
+        }
+    }
+
+    /**
+     * 下面四个方法负责埋点，一律吞掉自身异常。
+     *
+     * <p>它们都在资金事务内部执行。任何一个把异常抛出去，外层事务会跟着回滚，用户的一次
+     * 充值就失败在「记指标」上；{@code finally} 里的计时如果抛，还会把原始的业务异常盖掉，
+     * 让人看到一个 metrics 错误而不是「恒等式不平衡」。观测是旁路，出问题只许降级成一条 warn。</p>
+     */
+    private Timer.Sample startTimer() {
+        try {
+            return Timer.start(meterRegistry);
+        } catch (RuntimeException e) {
+            log.warn("恒等式耗时计时启动失败", e);
+            return null;
+        }
+    }
+
+    private void stopTimer(Timer.Sample sample, String scene) {
+        if (sample == null) {
+            return;
+        }
+        try {
             sample.stop(Timer.builder("fund.ledger.assert.duration")
                     .tag("scene", scene)
                     .publishPercentileHistogram()
                     .register(meterRegistry));
+        } catch (RuntimeException e) {
+            log.warn("恒等式耗时计时失败，scene={}", scene, e);
+        }
+    }
+
+    private void countFailure(String scene) {
+        try {
+            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene).increment();
+        } catch (RuntimeException e) {
+            log.warn("恒等式失败计数失败，scene={}", scene, e);
+        }
+    }
+
+    private void registerFailureCounter(String scene) {
+        try {
+            meterRegistry.counter("fund.ledger.assert.failure", "scene", scene);
+        } catch (RuntimeException e) {
+            log.warn("恒等式失败计数登记失败，scene={}", scene, e);
         }
     }
 

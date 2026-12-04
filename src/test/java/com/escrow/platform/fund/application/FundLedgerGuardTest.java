@@ -6,6 +6,7 @@ import com.escrow.platform.fund.domain.AccountOwnerType;
 import com.escrow.platform.fund.domain.AccountSubject;
 import com.escrow.platform.fund.domain.FundAccount;
 import com.escrow.platform.fund.infrastructure.mapper.FundAccountMapper;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -82,6 +83,51 @@ class FundLedgerGuardTest {
         when(mapper.selectList(any())).thenReturn(List.of());
 
         guard.assertBalanced("TEST", "EMPTY");
+    }
+
+    /**
+     * 埋点故障不得改变资金方法的结论。
+     *
+     * <p>注册表在方法内部抛异常时，异常会传播到外层事务，用户的一次充值会因为
+     * 「记指标」而回滚。观测是旁路，不能反向影响业务。这条同时固定了报错信息：
+     * 出问题时要看到「恒等式不平衡」，而不是「注册表故障」。</p>
+     */
+    @Test
+    void unbalancedShouldStillReportLedgerErrorWhenMetricsBreak() {
+        when(mapper.selectList(any())).thenReturn(List.of(
+                account(AccountOwnerType.SYSTEM, AccountSubject.ACC_ISSUED, 100_000),
+                account(AccountOwnerType.USER, AccountSubject.ACC_AVAIL, 99_999)));
+        FundLedgerGuard brokenGuard = new FundLedgerGuard(mapper, brokenRegistry());
+
+        assertThatThrownBy(() -> brokenGuard.assertBalanced("TEST", "B1"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("资金恒等式不平衡");
+    }
+
+    /** 账本平衡时，埋点故障不得让方法抛异常。 */
+    @Test
+    void balancedShouldNotFailWhenMetricsBreak() {
+        when(mapper.selectList(any())).thenReturn(List.of(
+                account(AccountOwnerType.SYSTEM, AccountSubject.ACC_ISSUED, 100_000),
+                account(AccountOwnerType.USER, AccountSubject.ACC_AVAIL, 100_000)));
+        FundLedgerGuard brokenGuard = new FundLedgerGuard(mapper, brokenRegistry());
+
+        brokenGuard.assertBalanced("TEST", "B2");
+    }
+
+    /**
+     * 只让 {@code counter(...)} 抛异常，其余方法保持可用。
+     *
+     * <p>直接 mock {@code MeterRegistry} 会把 {@code config()} 一起打成 null，
+     * {@code Timer.start} 先就 NPE 了，测不到想测的那条路径。</p>
+     */
+    private static MeterRegistry brokenRegistry() {
+        return new SimpleMeterRegistry() {
+            @Override
+            public Counter counter(String name, String... tags) {
+                throw new IllegalStateException("模拟注册表故障");
+            }
+        };
     }
 
     private static FundAccount account(AccountOwnerType owner, AccountSubject subject, long balance) {
