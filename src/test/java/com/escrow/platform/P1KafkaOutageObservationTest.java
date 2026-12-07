@@ -10,13 +10,16 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * P1 场景 6 的观测用例：broker 不可达时，站内信必须降级直写收件箱，不能丢、也不能拖垮主流程。
@@ -48,6 +51,7 @@ class P1KafkaOutageObservationTest {
 
     private static final long USER_ID = 9102L;
     private static final long AWAIT_TIMEOUT_MS = 30_000L;
+    private static final String TOPIC = "escrow-notify";
 
     @Autowired
     private NotificationPublisher notificationPublisher;
@@ -58,11 +62,15 @@ class P1KafkaOutageObservationTest {
     @Autowired
     private NotificationDeadLetterMapper notificationDeadLetterMapper;
 
+    @Autowired
+    private KafkaTemplate<String, String> kafkaTemplate;
+
     /**
      * broker 不可达时发布一条站内信：不能抛、不能丢、不能谎报成功。
      */
     @Test
     void publishShouldFallbackToInboxWhenBrokerIsDown() throws Exception {
+        assertBrokerUnreachable();
         String eventId = "p1-kafka-down-" + UUID.randomUUID();
         long deadLettersBefore = notificationDeadLetterMapper.selectCount(null);
 
@@ -84,6 +92,20 @@ class P1KafkaOutageObservationTest {
         assertThat(deadLetterDelta)
                 .as("死信表只在消费侧失败时写入，停 broker 时不该增加")
                 .isZero();
+    }
+
+    /**
+     * 前置：broker 必须真的停着。
+     *
+     * <p>缺这条断言时用例在 broker 正常时也会绿——消息经 Kafka 进收件箱，DB 侧看起来一模一样，
+     * 于是「降级生效」和「压根没降级」分不开，用例就不具备判真假的能力。
+     * 探活成功即判定前置不满足，让它在 broker 正常时明确转红。</p>
+     */
+    private void assertBrokerUnreachable() {
+        assertThatThrownBy(() -> kafkaTemplate.send(TOPIC, "probe", "{\"probe\":true}")
+                .get(3, TimeUnit.SECONDS))
+                .as("本用例要求 broker 已停止；探活成功说明前置不满足，此时跑绿证明不了降级")
+                .isInstanceOf(Exception.class);
     }
 
     private long awaitInboxRows(String eventId) throws InterruptedException {
