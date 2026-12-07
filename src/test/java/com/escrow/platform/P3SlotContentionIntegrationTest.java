@@ -71,7 +71,7 @@ class P3SlotContentionIntegrationTest {
      * @param threads 并发数
      */
     @ParameterizedTest(name = "{0} 线程抢 1 个名额")
-    @ValueSource(ints = {2, 4, 8, 16})
+    @ValueSource(ints = {2, 4, 8, 16, 64, 256})
     void concurrentOccupyShouldNeverOversell(int threads) throws Exception {
         Long taskId = insertTaskWithSlots(1);
         List<Long> applicationIds = new ArrayList<>(threads);

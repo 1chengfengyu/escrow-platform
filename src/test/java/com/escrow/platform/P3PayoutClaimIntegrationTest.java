@@ -171,7 +171,7 @@ class P3PayoutClaimIntegrationTest {
      * @param threads 并发数
      */
     @ParameterizedTest(name = "{0} 线程抢同一张打款单的执行权")
-    @ValueSource(ints = {2, 4, 8, 16})
+    @ValueSource(ints = {2, 4, 8, 16, 64, 256})
     void concurrentClaimShouldLetOnlyOneWin(int threads) throws Exception {
         Chain chain = preparePendingExecute();
 
