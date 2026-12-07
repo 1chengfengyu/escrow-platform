@@ -10,8 +10,12 @@ import java.util.function.Supplier;
  * 记录放在实现类的字段里，等于把「通道那边的账本」当成「我方的缓存」——
  * 进程一重启，所有查证都会答「通道没有这笔」，上层据此判未出款并重试。</p>
  *
- * <p>{@code recordIfAbsent} 必须保证同一 {@code requestNo} 只落第一次的结果，
- * 与 {@code ConcurrentHashMap.computeIfAbsent} 的原子语义一致；并发下以先落库的为准。</p>
+ * <p>{@code recordIfAbsent} 必须保证同一 {@code requestNo} 只<b>落</b>第一条结果，
+ * 并发下以先落库的为准。注意它不保证{@code record} 只被<b>调用</b>一次：
+ * 内存实现用 {@code computeIfAbsent}，同键下是原子的；落库实现是「查 → 构造 → 插 → 回查」，
+ * 多进程同时打同一个请求号时各构造一次。因此传进来的构造逻辑不能有额外副作用，
+ * 重复构造一次也必须得到同一结果——真实通道按 {@code requestNo} 幂等去重，
+ * 模拟实现靠这条约束对齐。</p>
  *
  * @since V13
  */

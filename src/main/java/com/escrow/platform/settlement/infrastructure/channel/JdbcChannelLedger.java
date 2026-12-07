@@ -22,8 +22,12 @@ import java.util.function.Supplier;
  * {@code ChannelMode} 注释里反对的「把注入手段当成业务状态」。
  * 因此由本类在启动时 {@code CREATE TABLE IF NOT EXISTS} 自己管理。</p>
  *
- * <p>写入用 {@code INSERT IGNORE} + 回读：并发下以先落库的为准，与
- * {@code computeIfAbsent} 的原子语义一致。打款频率低，两次查询一次插入不成瓶颈。</p>
+ * <p>写入用 {@code INSERT IGNORE} + 回读：并发下以先落库的为准，<b>结果</b>与
+ * {@code computeIfAbsent} 一致。但<b>构造次数</b>不一致——它是「查 → 构造 → 插 → 回查」，
+ * 两个进程同时打同一个请求号会各构造一次，只有一条插得进去。不为这件事加分布式锁：
+ * 模拟通道的构造只是读模式再算一个结果，重复一次无害，加锁会让测试替身比被测代码还复杂。</p>
+ *
+ * <p>打款频率低，两次查询一次插入不成瓶颈。</p>
  *
  * @since V13
  */
