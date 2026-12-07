@@ -15,7 +15,6 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -100,12 +99,26 @@ class P1KafkaOutageObservationTest {
      * <p>缺这条断言时用例在 broker 正常时也会绿——消息经 Kafka 进收件箱，DB 侧看起来一模一样，
      * 于是「降级生效」和「压根没降级」分不开，用例就不具备判真假的能力。
      * 探活成功即判定前置不满足，让它在 broker 正常时明确转红。</p>
+     *
+     * <p><b>不能用 {@code .get(3, TimeUnit.SECONDS)} 当超时保护</b>：broker 不可达时
+     * {@code send} 在元数据阶段就抛，future 根本不返回，那个 {@code get} 走不到。
+     * 断言因此落在 Spring 包装的 {@link org.springframework.kafka.KafkaException} 上，
+     * 并要求 cause 是 {@link org.apache.kafka.common.errors.TimeoutException}——
+     * 既点名「不可达」这一种原因，也避免 topic 不存在、序列化失败之类的异常被误当前置满足。</p>
+     *
+     * <p><b>探活耗时约 1.1 秒（实测 1088 ms），不是等满 {@code max.block.ms}</b>：
+     * {@code docker stop} 造成的是连接被拒，客户端立即失败；只有黑洞型（丢包）才会走到
+     * {@code max.block.ms} 的默认 60 秒上限。所以这条探活的耗时<b>不能</b>用来回答
+     * 「停 broker 时打款回调最多卡多久」，那件事需要另配黑洞场景（见队列第 13 条）。</p>
      */
     private void assertBrokerUnreachable() {
-        assertThatThrownBy(() -> kafkaTemplate.send(TOPIC, "probe", "{\"probe\":true}")
-                .get(3, TimeUnit.SECONDS))
+        long startedAt = System.nanoTime();
+        assertThatThrownBy(() -> kafkaTemplate.send(TOPIC, "probe", "{\"probe\":true}"))
                 .as("本用例要求 broker 已停止；探活成功说明前置不满足，此时跑绿证明不了降级")
-                .isInstanceOf(Exception.class);
+                .isInstanceOf(org.springframework.kafka.KafkaException.class)
+                .hasCauseInstanceOf(org.apache.kafka.common.errors.TimeoutException.class);
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+        System.out.println("[场景6] probe elapsedMs=" + elapsedMs);
     }
 
     private long awaitInboxRows(String eventId) throws InterruptedException {
