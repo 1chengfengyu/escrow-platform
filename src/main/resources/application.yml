@@ -108,6 +108,12 @@ escrow:
   recon:
     # 对账报文归档模式（V6）：log = 只写日志（默认，无需 Mongo）；mongo = 落 MongoDB
     archive-mode: ${ESCROW_RECON_ARCHIVE_MODE:log}
+  payout:
+    # 模拟通道账本（V13）。memory = 进程内，重启即空；jdbc = 落 simulated_channel_record。
+    # 默认 memory 是因为 CI 的 unit job 没有 MySQL，默认 jdbc 会让整批用例起不来；
+    # 凡要验证「重启后查证仍可信」的环境必须显式配 jdbc，否则查证一律答 NOT_FOUND，
+    # 上层会把「本地丢了记录」当成「通道没收到」，重试即二次出款。
+    channel-ledger: ${ESCROW_PAYOUT_CHANNEL_LEDGER:memory}
   # V10 AI：默认 stub，不联网、无 key 也能启动与跑全量测试
   ai:
     # stub = 规则解析 + 模板理由 + 词法检索；live = 走 Spring AI 调真实模型

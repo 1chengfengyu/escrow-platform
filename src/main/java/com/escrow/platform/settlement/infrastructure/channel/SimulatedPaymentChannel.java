@@ -1,18 +1,15 @@
 package com.escrow.platform.settlement.infrastructure.channel;
 
 import com.escrow.platform.settlement.application.PayoutRuntimeConfig;
+import com.escrow.platform.settlement.domain.ChannelLedger;
 import com.escrow.platform.settlement.domain.ChannelMode;
 import com.escrow.platform.settlement.domain.ChannelOutcome;
+import com.escrow.platform.settlement.domain.ChannelRecord;
 import com.escrow.platform.settlement.domain.ChannelResult;
-import com.escrow.platform.settlement.domain.ChannelVerification;
 import com.escrow.platform.settlement.domain.ChannelVerificationResult;
 import com.escrow.platform.settlement.domain.PaymentChannel;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 模拟支付通道（V4 四模式 → V5 七模式）。
@@ -22,6 +19,11 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <p><b>请求号去重</b>：同一 {@code requestNo} 重复 {@code pay} 返回首次结果，模拟真实通道
  * 按幂等键去重；{@code verify} 只读这份记录，绝不产生新出款。</p>
+ *
+ * <p><b>记录不放在本类字段里（V13）</b>。原先 {@code answered} 是进程内存，
+ * 重启后 {@code verify} 对任何请求号都答 {@code NOT_FOUND}，上层据此判「未出款」
+ * 并重试——重试即二次出款。通道侧的账本属于外部系统，必须跨进程存活，
+ * 所以搬到 {@link ChannelLedger}。真实通道不需要这份抽象，它自己就有账本。</p>
  *
  * <p><b>CHANNEL_MISSING</b> 的语义：出站时像「应答丢失」一样拿不到结果，且通道侧也查不到记录；
  * 查证返回 {@code NOT_FOUND}，据此判失败并重试是安全的。真正的「本地成功而通道无记录」
@@ -34,20 +36,23 @@ import java.util.concurrent.ConcurrentHashMap;
 public class SimulatedPaymentChannel implements PaymentChannel {
 
     private final PayoutRuntimeConfig runtimeConfig;
-    private final Map<String, ChannelOutcome> answered = new ConcurrentHashMap<>();
-    private final Set<String> missingAtChannel = ConcurrentHashMap.newKeySet();
+    private final ChannelLedger ledger;
 
     /**
      * @param runtimeConfig 运行期参数（含 {@code gateway.mode}）
+     * @param ledger        通道侧账本；必须跨进程存活，否则查证结论不可信
      */
-    public SimulatedPaymentChannel(PayoutRuntimeConfig runtimeConfig) {
+    public SimulatedPaymentChannel(PayoutRuntimeConfig runtimeConfig, ChannelLedger ledger) {
         this.runtimeConfig = runtimeConfig;
-        log.info("模拟支付通道已启用 mode={}", runtimeConfig.gatewayMode());
+        this.ledger = ledger;
+        log.info("模拟支付通道已启用 mode={} ledger={}",
+                runtimeConfig.gatewayMode(), ledger.getClass().getSimpleName());
     }
 
     @Override
     public ChannelOutcome pay(String requestNo, long amount) {
-        ChannelOutcome outcome = answered.computeIfAbsent(requestNo, no -> simulate(no, amount));
+        ChannelRecord record = ledger.recordIfAbsent(requestNo, () -> simulate(requestNo, amount));
+        ChannelOutcome outcome = record.outcome();
         if (outcome.duplicateCallback()) {
             log.info("模拟通道将重复投递回调 requestNo={}", requestNo);
         }
@@ -56,13 +61,11 @@ public class SimulatedPaymentChannel implements PaymentChannel {
 
     @Override
     public ChannelVerificationResult verify(String requestNo, long expectedAmount) {
-        if (missingAtChannel.contains(requestNo)) {
+        ChannelRecord record = ledger.findVisible(requestNo);
+        if (record == null) {
             return ChannelVerificationResult.notFound();
         }
-        ChannelOutcome outcome = answered.get(requestNo);
-        if (outcome == null) {
-            return ChannelVerificationResult.notFound();
-        }
+        ChannelOutcome outcome = record.outcome();
         return switch (outcome.result()) {
             case SUCCESS -> outcome.actualAmount() == expectedAmount
                     ? ChannelVerificationResult.success(outcome.actualAmount())
@@ -72,20 +75,20 @@ public class SimulatedPaymentChannel implements PaymentChannel {
         };
     }
 
-    private ChannelOutcome simulate(String requestNo, long amount) {
+    private ChannelRecord simulate(String requestNo, long amount) {
         ChannelMode mode = runtimeConfig.gatewayMode();
         log.info("模拟通道出站 requestNo={} amount={} mode={}", requestNo, amount, mode);
         return switch (mode) {
-            case SUCCESS -> ChannelOutcome.success(amount);
-            case FAIL -> ChannelOutcome.of(ChannelResult.FAIL);
-            case TIMEOUT -> ChannelOutcome.of(ChannelResult.TIMEOUT);
-            case LOST_RESPONSE -> ChannelOutcome.of(ChannelResult.LOST_RESPONSE);
-            case DUPLICATE_CALLBACK -> ChannelOutcome.duplicateSuccess(amount);
-            case CHANNEL_MISSING -> {
-                missingAtChannel.add(requestNo);
-                yield ChannelOutcome.of(ChannelResult.LOST_RESPONSE);
-            }
-            case AMOUNT_MISMATCH -> ChannelOutcome.amountMismatch(amount > 0 ? amount - 1 : 0);
+            case SUCCESS -> new ChannelRecord(ChannelOutcome.success(amount), false);
+            case FAIL -> new ChannelRecord(ChannelOutcome.of(ChannelResult.FAIL), false);
+            case TIMEOUT -> new ChannelRecord(ChannelOutcome.of(ChannelResult.TIMEOUT), false);
+            case LOST_RESPONSE -> new ChannelRecord(ChannelOutcome.of(ChannelResult.LOST_RESPONSE), false);
+            case DUPLICATE_CALLBACK ->
+                    new ChannelRecord(ChannelOutcome.duplicateSuccess(amount), false);
+            case CHANNEL_MISSING ->
+                    new ChannelRecord(ChannelOutcome.of(ChannelResult.LOST_RESPONSE), true);
+            case AMOUNT_MISMATCH -> new ChannelRecord(
+                    ChannelOutcome.amountMismatch(amount > 0 ? amount - 1 : 0), false);
         };
     }
 }
