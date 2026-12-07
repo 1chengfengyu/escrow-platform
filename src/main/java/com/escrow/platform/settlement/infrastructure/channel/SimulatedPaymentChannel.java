@@ -71,6 +71,10 @@ public class SimulatedPaymentChannel implements PaymentChannel {
                     ? ChannelVerificationResult.success(outcome.actualAmount())
                     : ChannelVerificationResult.amountMismatch(outcome.actualAmount());
             case FAIL -> ChannelVerificationResult.fail();
+            // 这两种记录虽然已经落库（V13），仍然按「查不到」回答：账本证明的是
+            // 「我们发过、结果未知」，不是「通道确认失败」。上层据此判未出款并重试，
+            // 与落库前一致。要让账本这份信息真正起作用，得先给 ChannelVerification
+            // 加一个「结果未知」的取值，属另一件事。
             case TIMEOUT, LOST_RESPONSE -> ChannelVerificationResult.notFound();
         };
     }
