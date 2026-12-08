@@ -96,12 +96,15 @@ import static org.assertj.core.api.Assertions.assertThat;
  * 说明真正兜底的是记账层的 {@code biz_no} 唯一约束，打款层那两道是冗余的第二道。
  * 因此本条用例钉住的是「结果不会错」，<b>不能</b>用来证明打款层守卫有效：要证明那一层，
  * 得在单元级直接调两次 {@code handleSuccess} 并断言第二次抛出或零行，而不是走完整链路。
+ * 那一层的证明在 {@code PayoutTxServiceTest}（两道守卫各一条用例，删哪道就只有哪条转红）。
  * 记在这里，免得以后有人看到这条用例绿了，就以为打款层的幂等被它保住了。</p>
  *
  * <p><b>场景 4 是参数化的两张表</b>：一张把六种通道模式的落点逐一钉住（同一上下文内反复切模式），
- * 一张把「待查证 → 查证 → 补分账 / 转人工」两个出口钉住。<b>没覆盖到的</b>是查证的
+ * 一张把「待查证 → 查证 → 补分账 / 转人工」两个出口钉住。<b>本类没覆盖到的</b>是查证的
  * {@code ERROR} 分支——{@code SimulatedPaymentChannel.verify} 不会抛异常，要覆盖它得换一个会抛的通道实现，
- * 属单元级而不是集成级。记在这里，免得把「11 条全绿」误读成「查证五条出口都测过了」。</p>
+ * 属单元级而不是集成级。它由 {@code PayoutVerificationServiceTest#verificationErrorShouldKeepUnknownState}
+ * 覆盖（桩抛 {@code IllegalStateException}，断言 {@code verifyNoInteractions(payoutTxService)}）。
+ * 记在这里，免得把「11 条全绿」误读成「查证五条出口都测过了」，也免得反过来误读成「ERROR 分支没人管」。</p>
  *
  * @since P1
  */
