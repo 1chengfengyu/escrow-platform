@@ -26,9 +26,17 @@ class SimulatedPaymentChannelTest {
         return config("SUCCESS");
     }
 
+    /**
+     * 每个用例一个独立账本，与 V13 之前「每个实例自带一张 map」的语义一致。
+     * 跨进程可见性由 {@link SimulatedPaymentChannelRestartTest} 专门覆盖。
+     */
+    private static SimulatedPaymentChannel newChannel(PayoutRuntimeConfig config) {
+        return new SimulatedPaymentChannel(config, new InMemoryChannelLedger());
+    }
+
     @Test
     void successShouldReturnRequestedAmount() {
-        SimulatedPaymentChannel channel = new SimulatedPaymentChannel(config());
+        SimulatedPaymentChannel channel = newChannel(config());
         assertThat(channel.pay("PO1", 10_000L).result()).isEqualTo(ChannelResult.SUCCESS);
         assertThat(channel.pay("PO1", 10_000L).actualAmount()).isEqualTo(10_000L);
         assertThat(channel.pay("PO1", 10_000L).duplicateCallback()).isFalse();
@@ -36,28 +44,28 @@ class SimulatedPaymentChannelTest {
 
     @Test
     void failShouldBeExplicitFailure() {
-        assertThat(new SimulatedPaymentChannel(config("fail")).pay("PO2", 1L).result())
+        assertThat(newChannel(config("fail")).pay("PO2", 1L).result())
                 .isEqualTo(ChannelResult.FAIL);
     }
 
     @Test
     void timeoutAndLostResponseShouldBeUnknownNotFail() {
-        assertThat(new SimulatedPaymentChannel(config("TIMEOUT")).pay("PO3", 1L).result())
+        assertThat(newChannel(config("TIMEOUT")).pay("PO3", 1L).result())
                 .isEqualTo(ChannelResult.TIMEOUT);
-        assertThat(new SimulatedPaymentChannel(config("LOST_RESPONSE")).pay("PO3", 1L).result())
+        assertThat(newChannel(config("LOST_RESPONSE")).pay("PO3", 1L).result())
                 .isEqualTo(ChannelResult.LOST_RESPONSE);
     }
 
     @Test
     void duplicateCallbackShouldBeFlagged() {
-        var outcome = new SimulatedPaymentChannel(config("DUPLICATE_CALLBACK")).pay("PO4", 100L);
+        var outcome = newChannel(config("DUPLICATE_CALLBACK")).pay("PO4", 100L);
         assertThat(outcome.result()).isEqualTo(ChannelResult.SUCCESS);
         assertThat(outcome.duplicateCallback()).isTrue();
     }
 
     @Test
     void amountMismatchShouldReportActualAmount() {
-        var outcome = new SimulatedPaymentChannel(config("AMOUNT_MISMATCH")).pay("PO5", 100L);
+        var outcome = newChannel(config("AMOUNT_MISMATCH")).pay("PO5", 100L);
         assertThat(outcome.result()).isEqualTo(ChannelResult.SUCCESS);
         assertThat(outcome.actualAmount()).isEqualTo(99L);
         assertThat(outcome.matches(100L)).isFalse();
@@ -65,19 +73,19 @@ class SimulatedPaymentChannelTest {
 
     @Test
     void channelMissingShouldLookUnknownAndVerifyNotFound() {
-        SimulatedPaymentChannel channel = new SimulatedPaymentChannel(config("CHANNEL_MISSING"));
+        SimulatedPaymentChannel channel = newChannel(config("CHANNEL_MISSING"));
         assertThat(channel.pay("PO6", 100L).result()).isEqualTo(ChannelResult.LOST_RESPONSE);
         assertThat(channel.verify("PO6", 100L).result()).isEqualTo(ChannelVerification.NOT_FOUND);
     }
 
     @Test
     void verifyShouldDistinguishSuccessFailAndAmountMismatch() {
-        SimulatedPaymentChannel success = new SimulatedPaymentChannel(config());
+        SimulatedPaymentChannel success = newChannel(config());
         success.pay("PO7", 100L);
         assertThat(success.verify("PO7", 100L).result()).isEqualTo(ChannelVerification.SUCCESS);
         assertThat(success.verify("PO7", 101L).result()).isEqualTo(ChannelVerification.AMOUNT_MISMATCH);
 
-        SimulatedPaymentChannel fail = new SimulatedPaymentChannel(config("FAIL"));
+        SimulatedPaymentChannel fail = newChannel(config("FAIL"));
         fail.pay("PO8", 100L);
         assertThat(fail.verify("PO8", 100L).result()).isEqualTo(ChannelVerification.FAIL);
 
@@ -86,7 +94,7 @@ class SimulatedPaymentChannelTest {
 
     @Test
     void sameRequestNoShouldReturnFirstResult() {
-        SimulatedPaymentChannel channel = new SimulatedPaymentChannel(config());
+        SimulatedPaymentChannel channel = newChannel(config());
         assertThat(channel.pay("PO4", 1L).actualAmount()).isEqualTo(1L);
         assertThat(channel.pay("PO4", 999L).actualAmount()).isEqualTo(1L);
     }
@@ -94,7 +102,7 @@ class SimulatedPaymentChannelTest {
     @Test
     void gatewayModeShouldBeReadPerCall() {
         PayoutRuntimeConfig runtime = config("SUCCESS");
-        SimulatedPaymentChannel channel = new SimulatedPaymentChannel(runtime);
+        SimulatedPaymentChannel channel = newChannel(runtime);
         assertThat(channel.pay("PO9", 10L).result()).isEqualTo(ChannelResult.SUCCESS);
 
         runtime.apply(java.util.Map.of("gateway.mode", "FAIL"));
@@ -103,7 +111,7 @@ class SimulatedPaymentChannelTest {
 
     @Test
     void invalidModeShouldFailFast() {
-        assertThatThrownBy(() -> new SimulatedPaymentChannel(config("MAYBE")))
+        assertThatThrownBy(() -> newChannel(config("MAYBE")))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("gateway-mode");
     }

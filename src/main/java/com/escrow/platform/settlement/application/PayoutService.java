@@ -43,6 +43,13 @@ public class PayoutService {
     /**
      * 对一张打款单执行 T2 + T3。
      *
+     * <p><b>必须在业务事务提交之后调用。</b>本方法自身不声明事务，但它也不阻止加入调用方
+     * 已经开启的事务：{@code JdbcTemplate} 只要线程上绑着事务就会跟着走。通道账本
+     * （{@code ChannelLedger}，V13）的出站记录就是在这里写的——若把本方法挪进
+     * {@code AcceptanceTxService} / {@code DisputeTxService} 的事务内部，业务回滚会连同账本
+     * 记录一起回滚，「重启后查证不再一律 NOT_FOUND」就地失效，而且看不出来。
+     * 现有两个调用方都先让 TxService 返回、再调本方法，是刻意这么排的。</p>
+     *
      * @param payoutId 打款单 ID
      * @return 本次是否已确认打款成功（未知态、失败、未抢到执行权均为 {@code false}）
      */
