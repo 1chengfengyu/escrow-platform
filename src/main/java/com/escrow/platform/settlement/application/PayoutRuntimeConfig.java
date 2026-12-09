@@ -143,11 +143,6 @@ public class PayoutRuntimeConfig {
         return LocalDateTime.now().minus(Duration.ofMinutes(verifyDelayMinutes));
     }
 
-    /** 待重试开始新建尝试的截止时间。 */
-    public LocalDateTime retryCutoff() {
-        return LocalDateTime.now().minus(Duration.ofMinutes(retryDelayMinutes));
-    }
-
     /** 账龄告警截止时间。 */
     public LocalDateTime agingCutoff() {
         return LocalDateTime.now().minus(Duration.ofMinutes(agingWarningMinutes));

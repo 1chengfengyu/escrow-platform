@@ -272,10 +272,11 @@ public class DisputeService {
      * @return 超期争议，等待时间从长到短
      */
     public List<DisputeSummaryView> overdueForSystem(int days) {
-        LocalDateTime cutoff = LocalDateTime.now().minusDays(Math.max(1, days));
+        // 阈值在库侧算：created_at 由 DB 的 DEFAULT CURRENT_TIMESTAMP(3) 写，
+        // 用 JVM 的 now() 去比会跨时钟（实测东八区库 + UTC JVM 会把 7 天变成 7 天 8 小时）。
         return disputeMapper.selectList(new LambdaQueryWrapper<Dispute>()
                         .eq(Dispute::getStatus, DisputeStatus.DISPUTE_PENDING)
-                        .le(Dispute::getCreatedAt, cutoff)
+                        .apply("created_at <= NOW(3) - INTERVAL {0} DAY", Math.max(1, days))
                         .orderByAsc(Dispute::getCreatedAt)
                         .last("LIMIT " + MAX_LIST_SIZE))
                 .stream().map(this::summaryOf).toList();
