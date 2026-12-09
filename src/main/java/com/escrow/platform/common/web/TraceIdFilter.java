@@ -33,6 +33,16 @@ public class TraceIdFilter extends OncePerRequestFilter {
     /** MDC 中的链路号键（与 V5 SkyWalking 的键保持一致）。 */
     public static final String TRACE_ID_MDC_KEY = "traceId";
 
+    /**
+     * 请求属性名：把链路号从 REQUEST 分发带到 ERROR 分发（队列 10）。
+     *
+     * <p>{@link OncePerRequestFilter} 默认跳过 ERROR 分发，且本过滤器在
+     * {@code finally} 里清 MDC；过滤器链上抛异常时，容器转发到 {@code /error}
+     * 发生在 MDC 清空之后。只剩响应头还带着链路号，body 里却是空串——
+     * 于是同一个响应有两条互相对不上的信息。用请求属性把值带过去。</p>
+     */
+    public static final String TRACE_ID_REQUEST_ATTR = "escrow.traceId";
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -41,6 +51,7 @@ public class TraceIdFilter extends OncePerRequestFilter {
             traceId = UUID.randomUUID().toString().replace("-", "");
         }
         MDC.put(TRACE_ID_MDC_KEY, traceId);
+        request.setAttribute(TRACE_ID_REQUEST_ATTR, traceId);
         response.setHeader(TRACE_ID_HEADER, traceId);
         try {
             filterChain.doFilter(request, response);
