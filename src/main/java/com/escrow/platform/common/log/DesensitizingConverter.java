@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
  * 拿到的都已经是打码后的内容，不依赖业务代码逐处处理。</p>
  *
  * <p>三条规则、顺序固定：<b>身份证 → 银行卡 → 手机号</b>。先长后短，
- * 否则银行卡规则（16~19 位）会先吃掉身份证，手机号规则又会吃掉长数字串的尾部。</p>
+ * 否则银行卡规则会先吃掉身份证，手机号规则又会吃掉长数字串的尾部。</p>
  *
  * <p>三条 {@link Pattern} 都是 {@code static final}：{@code convert} 每条日志都会调用，
  * 在里面 {@code Pattern.compile} 等于给每条日志加一次正则编译，是典型的性能事故。</p>
@@ -26,9 +26,21 @@ public class DesensitizingConverter extends ClassicConverter {
     private static final Pattern ID_CARD = Pattern.compile("(?<!\\d)(\\d{6})(\\d{8})(\\d{3}[\\dXx])(?!\\d)");
     private static final String ID_CARD_REPLACEMENT = "$1********$3";
 
-    /** 银行卡 16~19 位：留前 4 后 4。 */
-    private static final Pattern BANK_CARD = Pattern.compile("(?<!\\d)(\\d{4})\\d{8,11}(\\d{4})(?!\\d)");
-    private static final String BANK_CARD_REPLACEMENT = "$1********$2";
+    /**
+     * 银行卡：只在键名之后取值，支持空格与连字符分组。
+     *
+     * <p>旧规则按「16~19 位连续数字」判定，等于用位数代替语义，两个方向同时出错：
+     * 19 位雪花 ID（{@code payoutId=2130203218409328641}）被打成 {@code 2130********8641}，
+     * 排障时无法与库里的行对应；而 {@code cardNo=6222 1234 5678 9012} 被空格断开，
+     * 一个字都不打码。改判据后前者不再被碰，后者能被吃下。</p>
+     *
+     * <p>代价是<b>不带键名的裸卡号不会被脱敏</b>。这条约定写在 {@code docs/limitations.md}，
+     * 因为它是调用方要遵守的，只写在这里没人看得到。</p>
+     */
+    private static final Pattern BANK_CARD = Pattern.compile(
+            "(?i)\\b(cardNo|card_no|bankCard|bank_card|acctNo|acct_no|card)"
+                    + "(\\s*[=:]\\s*)(\\d{4})[\\d\\h-]{8,20}(\\d{4})\\b");
+    private static final String BANK_CARD_REPLACEMENT = "$1$2$3********$4";
 
     /** 手机号 11 位：{@code 138****5678}。 */
     private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1[3-9]\\d)(\\d{4})(\\d{4})(?!\\d)");
