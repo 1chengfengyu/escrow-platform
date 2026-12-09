@@ -11,8 +11,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDateTime;
-
 /**
  * 越权告警任务（V7，NFR-SEC.02 四级授权的告警侧）。
  *
@@ -39,9 +37,10 @@ public class SecurityAlertJob {
     }
 
     private void scanOnce() {
-        LocalDateTime since = LocalDateTime.now().minusHours(1);
+        // 窗口在库侧算：created_at 由 DB 的 DEFAULT CURRENT_TIMESTAMP(3) 写，
+        // 用 JVM 的 now() 去比会跨时钟（实测东八区库 + UTC JVM 会把 1 小时放大成 9 小时）。
         Long count = securityEventMapper.selectCount(new LambdaQueryWrapper<SecurityEvent>()
-                .ge(SecurityEvent::getCreatedAt, since));
+                .apply("created_at >= NOW(3) - INTERVAL {0} HOUR", 1));
         long events = count == null ? 0 : count;
         if (events >= threshold) {
             log.error("越权告警 最近1小时安全事件 count={} threshold={}", events, threshold);

@@ -54,7 +54,10 @@ public class PayoutRetryService {
                 new LambdaQueryWrapper<Settlement>()
                         .select(Settlement::getId)
                         .eq(Settlement::getStatus, SettlementStatus.SETTLEMENT_PENDING_RETRY)
-                        .le(Settlement::getUpdatedAt, runtimeConfig.retryCutoff())
+                        // 阈值在库侧算：updated_at 由 DB 的 ON UPDATE CURRENT_TIMESTAMP 写，
+                        // 用 JVM 的 now() 去比会跨时钟。库侧算不要求两端时区配置一致。
+                        .apply("updated_at <= NOW(3) - INTERVAL {0} MINUTE",
+                                runtimeConfig.retryDelayMinutes())
                         .orderByAsc(Settlement::getUpdatedAt)
                         .last("LIMIT " + safeLimit));
         return settlements.stream().map(Settlement::getId).toList();
