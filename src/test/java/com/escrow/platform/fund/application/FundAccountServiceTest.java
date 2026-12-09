@@ -114,6 +114,7 @@ class FundAccountServiceTest {
     void refundShouldMoveBalanceBackToAvailable() {
         FundAccount frozen = account(22L, AccountSubject.ACC_FROZEN, 5000L);
         when(fundAccountMapper.update(any(), any())).thenReturn(1, 1);
+        // 加锁读走 selectList，未打桩返回空列表；这里的两次 selectOne 是「建可用账户」与「回读冻结」
         when(fundAccountMapper.selectOne(any())).thenReturn(null, frozen);
         when(fundAccountMapper.insert(any(FundAccount.class))).thenAnswer(invocation -> {
             FundAccount inserted = invocation.getArgument(0);
