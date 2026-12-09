@@ -113,10 +113,9 @@ class FundAccountServiceTest {
     @Test
     void refundShouldMoveBalanceBackToAvailable() {
         FundAccount frozen = account(22L, AccountSubject.ACC_FROZEN, 5000L);
-        FundAccount avail = account(11L, AccountSubject.ACC_AVAIL, 0L);
         when(fundAccountMapper.update(any(), any())).thenReturn(1, 1);
-        // 三次查询：①建可用账户前查（未命中）②为统一锁序对可用账户加锁读 ③回读冻结账户
-        when(fundAccountMapper.selectOne(any())).thenReturn(null, avail, frozen);
+        // 加锁读走 selectList，未打桩返回空列表；这里的两次 selectOne 是「建可用账户」与「回读冻结」
+        when(fundAccountMapper.selectOne(any())).thenReturn(null, frozen);
         when(fundAccountMapper.insert(any(FundAccount.class))).thenAnswer(invocation -> {
             FundAccount inserted = invocation.getArgument(0);
             inserted.setId(11L);

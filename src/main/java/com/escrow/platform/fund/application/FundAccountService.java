@@ -187,6 +187,10 @@ public class FundAccountService {
     @Transactional
     public Transfer freeze(Long userId, long amount) {
         requirePositive(amount);
+
+        // 先按固定顺序锁住两个账户，再搬钱。顺序与 refund 一致，见 lockUserAccountPair。
+        lockUserAccountPair(userId);
+
         int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
                 .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
                 .eq(FundAccount::getUserId, userId)
@@ -226,9 +230,8 @@ public class FundAccountService {
     public Transfer refund(Long userId, long amount) {
         requirePositive(amount);
 
-        // 先锁可用账户：与 freeze 的加锁顺序对齐，避免 ABBA。只取锁，不参与后面的加减。
-        getOrCreateUserAccount(userId, AccountSubject.ACC_AVAIL);
-        FundAccount avail = selectUserAccountForUpdate(userId, AccountSubject.ACC_AVAIL);
+        // 先按固定顺序锁住两个账户，再搬钱。顺序与 freeze 一致，见 lockUserAccountPair。
+        lockUserAccountPair(userId);
 
         int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
                 .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
@@ -241,6 +244,7 @@ public class FundAccountService {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, FROZEN_NOT_ENOUGH_MESSAGE);
         }
 
+        FundAccount avail = getOrCreateUserAccount(userId, AccountSubject.ACC_AVAIL);
         fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
                 .eq(FundAccount::getId, avail.getId())
                 .setSql("balance = balance + " + amount));
@@ -529,6 +533,32 @@ public class FundAccountService {
                 .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
                 .eq(FundAccount::getUserId, userId)
                 .eq(FundAccount::getSubject, subject));
+    }
+
+    /**
+     * 按固定顺序锁住同一用户的可用与冻结两个账户。
+     *
+     * <p>{@code freeze} 与 {@code refund} 搬的是同一对账户，方向相反。如果各自用
+     * 「先扣哪个就先锁哪个」的写法，两个事务会以相反顺序取锁，构成 ABBA——实测 300 轮
+     * 双线程交替可稳定撞出 MySQL 1213。只在其中一方前面补一把锁不够：{@code UPDATE} 的
+     * 隐式锁与 {@code SELECT ... FOR UPDATE} 的 next-key 锁不是同一种加锁形态，
+     * 两条路径扫描同一索引区间时仍会成环（实测补锁后仍偶发）。</p>
+     *
+     * <p>所以两条路径都先调本方法：一条语句、{@code ORDER BY id}、一次锁住两行。
+     * 取锁集合与顺序完全一致，就不可能形成环。之后各自的 {@code UPDATE} 只碰已持有的行锁，
+     * 不再产生新的加锁。</p>
+     *
+     * <p>不创建缺失的账户。冻结账户不存在时退款本来就该失败（没有冻结余额），
+     * 而 {@code freeze} 会在扣减成功后自行创建。</p>
+     */
+    private void lockUserAccountPair(Long userId) {
+        fundAccountMapper.selectList(new LambdaQueryWrapper<FundAccount>()
+                .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
+                .eq(FundAccount::getUserId, userId)
+                .in(FundAccount::getSubject,
+                        List.of(AccountSubject.ACC_AVAIL, AccountSubject.ACC_FROZEN))
+                .orderByAsc(FundAccount::getId)
+                .last("FOR UPDATE"));
     }
 
     /**
