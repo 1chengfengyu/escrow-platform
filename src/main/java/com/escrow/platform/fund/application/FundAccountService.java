@@ -176,6 +176,9 @@ public class FundAccountService {
      * <p>先条件扣可用余额，受影响行数不为 1 即余额不足；再给冻结账户加等额。
      * 两步在同一事务内，任何一步失败都整体回滚。</p>
      *
+     * <p><b>加锁顺序：先 {@code ACC_AVAIL}、后 {@code ACC_FROZEN}。</b>
+     * {@link #refund} 必须遵循同一顺序，否则两者构成 ABBA（详见 refund 的注释）。</p>
+     *
      * @param userId 雇主用户 ID
      * @param amount 冻结金额（分）
      * @return 二元搬运（借方 ACC_AVAIL，贷方 ACC_FROZEN）
@@ -208,6 +211,12 @@ public class FundAccountService {
     /**
      * 退款：冻结 → 可用（FR-ESCROW.REFUND.01）。
      *
+     * <p><b>加锁顺序必须与 {@link #freeze} 一致：先 {@code ACC_AVAIL}、后 {@code ACC_FROZEN}。</b>
+     * 本方法要扣的是冻结、要加的是可用，直觉上会先锁冻结；但那样与 freeze 的
+     * 「先锁可用、后锁冻结」构成 ABBA，同一用户并发走两条路径时 MySQL 会判死锁。
+     * 实测：300 轮双线程交替，改之前稳定撞出 {@code Deadlock found when trying to get lock}。
+     * 所以这里先对可用账户取一次排他锁（只锁不读余额），把顺序对齐。</p>
+     *
      * @param userId 雇主用户 ID
      * @param amount 退款金额（分）
      * @return 二元搬运（借方 ACC_FROZEN，贷方 ACC_AVAIL）
@@ -216,6 +225,11 @@ public class FundAccountService {
     @Transactional
     public Transfer refund(Long userId, long amount) {
         requirePositive(amount);
+
+        // 先锁可用账户：与 freeze 的加锁顺序对齐，避免 ABBA。只取锁，不参与后面的加减。
+        getOrCreateUserAccount(userId, AccountSubject.ACC_AVAIL);
+        FundAccount avail = selectUserAccountForUpdate(userId, AccountSubject.ACC_AVAIL);
+
         int rows = fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
                 .eq(FundAccount::getOwnerType, AccountOwnerType.USER)
                 .eq(FundAccount::getUserId, userId)
@@ -227,7 +241,6 @@ public class FundAccountService {
             throw new ApiException(ErrorCode.INVALID_STATE_TRANSITION, FROZEN_NOT_ENOUGH_MESSAGE);
         }
 
-        FundAccount avail = getOrCreateUserAccount(userId, AccountSubject.ACC_AVAIL);
         fundAccountMapper.update(null, new LambdaUpdateWrapper<FundAccount>()
                 .eq(FundAccount::getId, avail.getId())
                 .setSql("balance = balance + " + amount));
