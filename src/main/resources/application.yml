@@ -72,7 +72,7 @@ mybatis-plus:
     db-config:
       id-type: assign_id
 
-# 健康检查：只暴露 health 与 info，绝不写 *（/actuator/env 会吐数据库密码）
+# 健康检查：暴露 health、info、prometheus 三个端点，绝不写 *（/actuator/env 会吐数据库密码）
 management:
   info:
     env:
