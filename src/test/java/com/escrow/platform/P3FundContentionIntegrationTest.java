@@ -70,7 +70,7 @@ class P3FundContentionIntegrationTest {
      * @param threads 并发数
      */
     @ParameterizedTest(name = "{0} 线程冻结同一账户 250 分")
-    @ValueSource(ints = {2, 4, 8, 16})
+    @ValueSource(ints = {2, 4, 8, 16, 64, 256})
     void concurrentFreezeShouldNeverOverdraw(int threads) throws Exception {
         long userId = 9_100_000L + Math.abs(System.nanoTime() % 100_000L);
         fundAccountService.recharge(userId, "P3-FREEZE-" + System.nanoTime(), INITIAL_BALANCE);
