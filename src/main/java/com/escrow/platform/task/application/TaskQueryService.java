@@ -25,10 +25,13 @@ import com.escrow.platform.task.infrastructure.mapper.TaskMapper;
 import com.escrow.platform.task.infrastructure.mapper.TaskSlotMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * 任务检索与详情（FR-TASK.LIST.01~.04、FR-TASK.DETAIL.01~.02，docs/decisions.md #48）。
@@ -55,6 +58,8 @@ public class TaskQueryService {
     private final EscrowService escrowService;
     /** 未决争议计数端口，由 dispute 域实现（R2 争议中）。 */
     private final OpenDisputeQuery openDisputeQuery;
+    /** 只为把「回源」与「数争议」两段包进只读事务；命中路径不开事务。 */
+    private final PlatformTransactionManager transactionManager;
 
     /**
      * 列表：只做「查 / 转换 / 包 PageView」，不含任何业务守卫（FR-TASK.LIST.01~.04）。
@@ -105,14 +110,19 @@ public class TaskQueryService {
      * 不暴露存在性）→ 投影。{@code escrowAmount} 取托管总额快照（v2-c6），仅当事人可见；
      * 未托管或非当事人为 {@code null}，由类上 {@code @JsonInclude(NON_NULL)} 让该键不出现。</p>
      *
+     * <p><b>不在方法上开事务</b>：缓存命中路径一条 SQL 都不发，但整方法标
+     * {@code @Transactional} 时，连接在方法入口就从池里借出、持有到方法返回。
+     * 2026-12-10 加压实测：池 32 条在 64 并发下全部占满、排队 31 个，而同期本地缓存
+     * 命中率接近 100%——连接被占着却没有一条语句要用它。改成只在真正查库的两处
+     * （回源、数未决争议）开只读事务，命中路径不碰连接池。</p>
+     *
      * @param current 会话主体；切片场景可能为 null
      * @param id      任务 ID
      * @return 详情视图；当事人带名额明细，非当事人不带
      * @throws ApiException 404 任务不存在或草稿对非雇主不可见
      */
-    @Transactional(readOnly = true)
     public TaskDetailView detail(LoginUser current, Long id) {
-        TaskDetailSnapshot snapshot = taskDetailCache.get(id, () -> loadSnapshot(id));
+        TaskDetailSnapshot snapshot = taskDetailCache.get(id, () -> inReadOnlyTx(() -> loadSnapshot(id)));
         if (snapshot == null) {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND, TASK_NOT_FOUND_MESSAGE);
         }
@@ -131,7 +141,9 @@ public class TaskQueryService {
 
         // 派生状态按快照实时计算、不缓存（D11）：同一快照对不同请求算出的状态只取决于名额与时间。
         // 只有存在待裁决名额时才需要问争议域；无争议的详情不产生额外查询。
-        int openDisputeCount = snapshot.pendingArbitration() > 0 ? countOpenDisputes(id) : 0;
+        int openDisputeCount = snapshot.pendingArbitration() > 0
+                ? inReadOnlyTx(() -> countOpenDisputes(id))
+                : 0;
         TaskStatusFacts facts = factsOf(snapshot, openDisputeCount);
 
         return new TaskDetailView(
@@ -265,6 +277,23 @@ public class TaskQueryService {
             throw new ApiException(ErrorCode.RESOURCE_NOT_FOUND, TASK_NOT_FOUND_MESSAGE);
         }
         return new TaskBrief(task.getId(), task.getTitle(), task.getEmployerId(), task.getPublishedAt());
+    }
+
+    /**
+     * 把一段只读查询包进只读事务。
+     *
+     * <p>只在回源与数未决争议两处调用，命中路径不经过这里，因此不借连接。
+     * 用编程式事务而不是在方法上加注解：注解会覆盖整个 {@code detail}，
+     * 而这里需要的正是「只有查库那几行在事务里」。</p>
+     *
+     * @param action 要执行的只读查询
+     * @param <T>    返回值类型
+     * @return 查询结果
+     */
+    private <T> T inReadOnlyTx(Supplier<T> action) {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setReadOnly(true);
+        return template.execute(status -> action.get());
     }
 
     /**

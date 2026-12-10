@@ -30,6 +30,10 @@ import com.escrow.platform.task.infrastructure.mapper.TaskSlotMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
@@ -106,7 +110,35 @@ class TaskQueryServiceTest {
                 new InMemoryTaskDetailCacheStore(), new InMemoryTaskDetailCacheStore(),
                 taskId -> { }, new SimpleMeterRegistry());
         service = new TaskQueryService(taskMapper, taskSlotMapper, taskDetailCache, escrowService,
-                openDisputeQuery);
+                openDisputeQuery, noopTransactionManager());
+    }
+
+    /**
+     * 纯单测不连库，只读事务把回调放行即可，不需要真的开、提交或回滚。
+     *
+     * <p>2026-12-10 起 {@code detail} 不再整方法带 {@code @Transactional}：缓存命中路径
+     * 一条 SQL 都不发，却要占一条连接。改成只有回源与数争议两处开只读事务后，
+     * 单测构造这个服务就需要一个事务管理器。</p>
+     */
+    private static PlatformTransactionManager noopTransactionManager() {
+        return new AbstractPlatformTransactionManager() {
+            @Override
+            protected Object doGetTransaction() {
+                return new Object();
+            }
+
+            @Override
+            protected void doBegin(Object transaction, TransactionDefinition definition) {
+            }
+
+            @Override
+            protected void doCommit(DefaultTransactionStatus status) {
+            }
+
+            @Override
+            protected void doRollback(DefaultTransactionStatus status) {
+            }
+        };
     }
 
     /** 列表把页码与条数原样交给分页对象。 */
@@ -495,7 +527,7 @@ class TaskQueryServiceTest {
                 taskId -> { }, new SimpleMeterRegistry());
         TaskQueryService degradedService =
                 new TaskQueryService(taskMapper, taskSlotMapper, degrading, escrowService,
-                        openDisputeQuery);
+                        openDisputeQuery, noopTransactionManager());
         when(taskMapper.selectById(TASK_ID))
                 .thenReturn(publishedTask(LocalDateTime.of(2026, 11, 20, 10, 0)));
         when(taskSlotMapper.selectList(any()))
