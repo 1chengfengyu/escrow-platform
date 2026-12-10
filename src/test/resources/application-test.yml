@@ -3,3 +3,7 @@
 spring:
   datasource:
     url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${TEST_DB_NAME:escrow_test}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&sslMode=DISABLED&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true
+  # 测试档不该有「把库结构改成最新」的能力：主配置的 baseline-on-migrate: true 会让
+  # 打错到一个空库时静默建全套 schema，测试照样通过（队列 #21 实测）。
+  flyway:
+    baseline-on-migrate: false
