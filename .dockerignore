@@ -1,0 +1,10 @@
+target/
+.git/
+.gitignore
+.idea/
+*.iml
+*.log
+docs/
+backup/
+_scratch/
+.workbuddy/

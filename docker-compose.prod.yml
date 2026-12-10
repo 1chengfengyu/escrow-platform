@@ -1,0 +1,97 @@
+# 生产形态编排：应用与中间件都在容器里，中间件不对宿主机暴露端口。
+#
+# 与 docker-compose.yml 的区别（那份是开发用，应用跑在 Windows 侧，见 docs/decisions.md D-04）：
+#   1. 应用也是容器，通过服务名访问中间件，不再依赖 127.0.0.1
+#   2. MySQL / Redis 不映射端口，只有应用暴露 8080
+#   3. 口令没有默认值：变量缺失时 compose 直接拒绝启动（`${VAR:?}`），不会带着 dev_ 前缀的口令上线
+#   4. restart: always，且应用等中间件 healthy 才起
+#
+# 启动：
+#   cp .env.prod.example .env.prod && vi .env.prod
+#   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
+#
+# 要 Kafka 站内信或 Mongo 归档，追加 profile 并同步改应用的环境变量：
+#   SPRING_PROFILES_ACTIVE=prod,kafka  → docker compose ... --profile kafka up -d
+#   SPRING_PROFILES_ACTIVE=prod,mongo  → docker compose ... --profile mongo up -d
+
+name: escrow-platform-prod
+
+services:
+  mysql:
+    image: mysql:8.0.42
+    container_name: escrow-prod-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?必须设置 MYSQL_ROOT_PASSWORD}
+      # 库与账号由官方镜像的这三个变量建，不走 docker/mysql/initdb/01-init.sql。
+      # 那份脚本把口令写死在 SQL 里（SQL 读不到环境变量），用它就等于生产口令被硬编码。
+      MYSQL_DATABASE: ${DB_NAME:-escrow}
+      MYSQL_USER: ${DB_USERNAME:-escrow}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?必须设置 DB_PASSWORD}
+      TZ: Asia/Shanghai
+    # 不映射端口：只有同网络的容器能连
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/conf.d/my.cnf:/etc/mysql/conf.d/my.cnf:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: escrow-prod-redis
+    restart: always
+    command:
+      - redis-server
+      - /usr/local/etc/redis/redis.conf
+      - --requirepass
+      - ${REDIS_PASSWORD:?必须设置 REDIS_PASSWORD}
+    volumes:
+      - redis-data:/data
+      - ./docker/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    healthcheck:
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: escrow-platform:${APP_TAG:-local}
+    container_name: escrow-prod-app
+    restart: always
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # 服务名解析靠 compose 默认网络，不用 127.0.0.1
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: ${DB_NAME:-escrow}
+      DB_USERNAME: ${DB_USERNAME:-escrow}
+      DB_PASSWORD: ${DB_PASSWORD:?必须设置 DB_PASSWORD}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75}
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      # 通道账本必须落库。默认值 memory 是为了让没有 MySQL 的 unit job 起得来
+      # （application.yml 里写着），但生产容器若沿用默认，重启后 verify 对任何请求号
+      # 都答 NOT_FOUND，上层判「未出款」并重试——重试即二次出款。这里显式钉死 jdbc，
+      # 不给「忘了配」留口子；启动日志会打出 ledger=JdbcChannelLedger 作为自证。
+      ESCROW_PAYOUT_CHANNEL_LEDGER: jdbc
+      TZ: Asia/Shanghai
+    ports:
+      - "${APP_PORT:-8080}:8080"
+
+volumes:
+  mysql-data:
+  redis-data:
