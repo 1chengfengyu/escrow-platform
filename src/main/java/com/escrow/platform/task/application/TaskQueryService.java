@@ -26,7 +26,6 @@ import com.escrow.platform.task.infrastructure.mapper.TaskSlotMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -112,7 +111,7 @@ public class TaskQueryService {
      *
      * <p><b>不在方法上开事务</b>：缓存命中路径一条 SQL 都不发，但整方法标
      * {@code @Transactional} 时，连接在方法入口就从池里借出、持有到方法返回。
-     * 2026-12-10 加压实测：池 32 条在 64 并发下全部占满、排队 31 个，而同期本地缓存
+     * 2026-12-10 加压实测：池 32 条在 64 并发下全部占满、排队峰值 30，而同期本地缓存
      * 命中率接近 100%——连接被占着却没有一条语句要用它。改成只在真正查库的两处
      * （回源、数未决争议）开只读事务，命中路径不碰连接池。</p>
      *
