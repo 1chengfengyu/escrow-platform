@@ -1,0 +1,34 @@
+# 加压专用 profile：只放「加压时才该改」的两项，不污染默认配置。
+#
+# 为什么单独一个文件而不是写进 application.yml：
+# 池大小是容量参数，默认值 10 是 Spring Boot 的取值，写进主配置就等于给所有环境
+# 定了一个数，而生产该按「实例数 × 单实例池」核算 MySQL 的 max_connections。
+# 加压要改的是同一个数，但理由是「不调则每档都撞在池上，测到的是排队深度」，
+# 两者理由不同，放同一个位置会让人以为生产也该是 32。
+#
+# 启动方式：
+#   SPRING_PROFILES_ACTIVE=loadtest mvn spring-boot:run
+#   LOADTEST_POOL_SIZE=64 SPRING_PROFILES_ACTIVE=loadtest mvn spring-boot:run
+
+spring:
+  datasource:
+    hikari:
+      # 干预实验的唯一变量：32 / 64 / 128 各跑一轮，看拐点是否随之右移。
+      maximum-pool-size: ${LOADTEST_POOL_SIZE:32}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # metrics 是单指标端点，加压期间抓它比抓整份 prometheus 便宜得多，
+        # 旁路采样用它才不会因为超时整列落空。
+        include: health,info,prometheus,metrics
+  metrics:
+    distribution:
+      # 服务端自报的分位。加压机与被测机同机时，客户端测到的耗时含 k6 自身的调度延迟，
+      # 服务端这份不含，用来判断客户端数字里有多少是测量误差。
+      percentiles:
+        http.server.requests: 0.5, 0.95, 0.99
+      # 分档取分位需要按档切窗口，桶可差分，客户端分位不可。两者都留。
+      percentiles-histogram:
+        http.server.requests: true
