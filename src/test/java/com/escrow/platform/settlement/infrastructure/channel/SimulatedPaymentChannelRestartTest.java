@@ -30,7 +30,7 @@ class SimulatedPaymentChannelRestartTest {
 
     /** 默认参数跑通即可，本用例只关心跨实例的行为。 */
     private static PayoutRuntimeConfig config() {
-        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, "SUCCESS");
+        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, "SUCCESS", 0);
     }
 
     @Test

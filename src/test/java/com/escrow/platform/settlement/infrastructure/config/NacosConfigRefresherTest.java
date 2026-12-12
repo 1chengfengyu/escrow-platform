@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class NacosConfigRefresherTest {
 
     private static PayoutRuntimeConfig defaultConfig() {
-        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, "SUCCESS");
+        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, "SUCCESS", 0);
     }
 
     /** 合法配置一次刷新多个键。 */

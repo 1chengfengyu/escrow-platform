@@ -28,6 +28,7 @@ public class PayoutRuntimeConfig {
 
     /** 分钟类参数的上限：一天。 */
     private static final long MINUTES_LIMIT = 1440L;
+    private static final long DELAY_MS_LIMIT = 60_000L;
 
     private volatile int maxAttempts;
     private volatile long pendingMinutes;
@@ -36,6 +37,7 @@ public class PayoutRuntimeConfig {
     private volatile long retryDelayMinutes;
     private volatile long agingWarningMinutes;
     private volatile ChannelMode gatewayMode;
+    private volatile long gatewayDelayMs;
 
     /**
      * 用配置文件 / 环境变量初始化一次；之后允许热更新。
@@ -47,6 +49,7 @@ public class PayoutRuntimeConfig {
      * @param retryDelayMinutes  待重试多久后新建尝试（分钟）
      * @param agingWarningMinutes 人工 / 未知账龄告警阈值（分钟）
      * @param gatewayMode        通道模式
+     * @param gatewayDelayMs     模拟通道出站延迟（毫秒，0 表示不延迟）
      */
     public PayoutRuntimeConfig(
             @Value("${escrow.payout.max-attempts:3}") int maxAttempts,
@@ -55,7 +58,8 @@ public class PayoutRuntimeConfig {
             @Value("${escrow.payout.verify-delay-minutes:1}") long verifyDelayMinutes,
             @Value("${escrow.payout.retry-delay-minutes:1}") long retryDelayMinutes,
             @Value("${escrow.payout.aging-warning-minutes:30}") long agingWarningMinutes,
-            @Value("${escrow.payout.gateway-mode:SUCCESS}") String gatewayMode) {
+            @Value("${escrow.payout.gateway-mode:SUCCESS}") String gatewayMode,
+            @Value("${escrow.payout.gateway-delay-ms:0}") long gatewayDelayMs) {
         this.maxAttempts = clampAttempts(maxAttempts);
         this.pendingMinutes = clampMinutes(pendingMinutes);
         this.stuckMinutes = clampMinutes(stuckMinutes);
@@ -63,6 +67,7 @@ public class PayoutRuntimeConfig {
         this.retryDelayMinutes = clampMinutes(retryDelayMinutes);
         this.agingWarningMinutes = clampMinutes(agingWarningMinutes);
         this.gatewayMode = ChannelMode.parse(gatewayMode);
+        this.gatewayDelayMs = clampDelayMs(gatewayDelayMs);
     }
 
     /**
@@ -98,6 +103,10 @@ public class PayoutRuntimeConfig {
         if (values.containsKey("gateway.mode")) {
             this.gatewayMode = ChannelMode.parse(values.get("gateway.mode"));
         }
+        if (values.containsKey("gateway.delay-ms")) {
+            this.gatewayDelayMs = clampDelayMs(
+                    parseLong(values.get("gateway.delay-ms"), this.gatewayDelayMs));
+        }
     }
 
     public int maxAttempts() {
@@ -126,6 +135,10 @@ public class PayoutRuntimeConfig {
 
     public ChannelMode gatewayMode() {
         return gatewayMode;
+    }
+
+    public long gatewayDelayMs() {
+        return gatewayDelayMs;
     }
 
     /** 待执行账龄截止时间。 */
@@ -158,6 +171,17 @@ public class PayoutRuntimeConfig {
     private static long clampMinutes(long value) {
         if (value < 0 || value > MINUTES_LIMIT) {
             throw new IllegalArgumentException("payout 的分钟参数必须在 0~" + MINUTES_LIMIT + " 之间，实际=" + value);
+        }
+        return value;
+    }
+
+    /**
+     * 通道延迟上限 60 秒：这是测试手段，不是生产参数。设太大只会让演练时等得难受，
+     * 而且 {@code kill -9} 的窗口越长，越容易把「卡单」造到别的阶段上。
+     */
+    private static long clampDelayMs(long value) {
+        if (value < 0 || value > DELAY_MS_LIMIT) {
+            throw new IllegalArgumentException("通道延迟必须在 0~" + DELAY_MS_LIMIT + " 毫秒之间，实际=" + value);
         }
         return value;
     }

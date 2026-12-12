@@ -81,6 +81,18 @@ public class SimulatedPaymentChannel implements PaymentChannel {
 
     private ChannelRecord simulate(String requestNo, long amount) {
         ChannelMode mode = runtimeConfig.gatewayMode();
+        // 延迟是为了让「执行中」这个状态真实存在一段时间：七种模式原本全部立即返回，
+        // kill -9 永远落不到出站中间，造不出 PAYOUT_EXECUTING 卡单（队列 #14）。
+        // 默认 0，此时行为与改动前逐字节一致。
+        long delayMs = runtimeConfig.gatewayDelayMs();
+        if (delayMs > 0) {
+            try {
+                Thread.sleep(delayMs);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("模拟通道延迟被中断 requestNo=" + requestNo, ex);
+            }
+        }
         log.info("模拟通道出站 requestNo={} amount={} mode={}", requestNo, amount, mode);
         return switch (mode) {
             case SUCCESS -> new ChannelRecord(ChannelOutcome.success(amount), false);

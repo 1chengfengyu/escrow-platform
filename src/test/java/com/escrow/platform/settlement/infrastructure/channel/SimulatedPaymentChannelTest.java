@@ -19,7 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SimulatedPaymentChannelTest {
 
     private static PayoutRuntimeConfig config(String mode) {
-        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, mode);
+        return new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, mode, 0);
     }
 
     private static PayoutRuntimeConfig config() {
@@ -40,6 +40,38 @@ class SimulatedPaymentChannelTest {
         assertThat(channel.pay("PO1", 10_000L).result()).isEqualTo(ChannelResult.SUCCESS);
         assertThat(channel.pay("PO1", 10_000L).actualAmount()).isEqualTo(10_000L);
         assertThat(channel.pay("PO1", 10_000L).duplicateCallback()).isFalse();
+    }
+
+    /**
+     * 延迟是造「执行中」卡单的手段（队列 #14）。
+     *
+     * <p>七种模式原本全部立即返回，{@code kill -9} 永远落不到出站中间，
+     * 造不出 {@code PAYOUT_EXECUTING}。设了延迟之后出站会在窗口内停住。</p>
+     */
+    @Test
+    void gatewayDelayShouldBlockForConfiguredMillis() {
+        SimulatedPaymentChannel channel = newChannel(
+                new PayoutRuntimeConfig(3, 2, 10, 1, 1, 30, "SUCCESS", 300));
+
+        long startedAt = System.nanoTime();
+        channel.pay("PO-DELAY", 10_000L);
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+
+        assertThat(elapsedMs)
+                .as("设了 300ms 延迟，出站至少要停这么久（留 40ms 容差给调度抖动）")
+                .isGreaterThanOrEqualTo(260L);
+    }
+
+    /** 默认 0 时不延迟：这条守住「不改配置就等于没改行为」。 */
+    @Test
+    void zeroDelayShouldNotBlock() {
+        SimulatedPaymentChannel channel = newChannel(config());
+
+        long startedAt = System.nanoTime();
+        channel.pay("PO-NODELAY", 10_000L);
+        long elapsedMs = (System.nanoTime() - startedAt) / 1_000_000L;
+
+        assertThat(elapsedMs).as("默认延迟为 0，出站应立即返回").isLessThan(200L);
     }
 
     @Test
