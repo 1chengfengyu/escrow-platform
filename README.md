@@ -186,7 +186,7 @@ src/main/java/com/escrow/platform/
 └── common/          响应体、异常、安全、审计、通知、聊天、缓存
 
 src/main/resources/db/migration/   Flyway 迁移（24 个）
-src/test/java/                     单元、契约、集成测试（181 个文件）
+src/test/java/                     单元、契约、集成测试（182 个文件）
 frontend/src/                      Vue 3 控制台（74 个组件，53 个页面、59 条路由）
 scripts/                           本地验收与演示脚本
 docs/                              需求、架构、AI、验证与决策记录
