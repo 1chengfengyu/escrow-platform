@@ -16,7 +16,7 @@
 | mybatis-plus-jsqlparser | 3.5.18 | 手写 | 分页拦截器，必须与 starter 同版本 |
 | HikariCP | Boot BOM | Boot BOM | 连接池 |
 | MySQL | 8.0.42 | `docker-compose.yml` | 主库，utf8mb4 |
-| Flyway | Boot BOM | Boot BOM + `flyway-mysql` | 表结构迁移，共 23 个版本 |
+| Flyway | Boot BOM | Boot BOM + `flyway-mysql` | 表结构迁移，共 24 个版本 |
 | Redis | 7.4-alpine | `docker-compose.yml` | 会话、限流、缓存、分布式锁 |
 | Lettuce | Boot BOM | Boot BOM | Redis 客户端 |
 | Caffeine | Boot BOM | Boot BOM | 进程内缓存（任务详情第一级） |

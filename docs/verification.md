@@ -4,7 +4,7 @@
 
 ```
 mvn test
-Tests run: 1061, Failures: 0, Errors: 0, Skipped: 97
+Tests run: 1137, Failures: 0, Errors: 0, Skipped: 135
 ```
 
 | 类别 | 数量 | 默认执行 | 说明 |
@@ -12,28 +12,30 @@ Tests run: 1061, Failures: 0, Errors: 0, Skipped: 97
 | 单元测试 | — | 是 | 纯函数、状态机、校验器、脱敏、序列化 |
 | Web 层契约测试 | — | 是 | `@WebMvcTest`，验证状态码、响应体、错误码、权限 |
 | Schema 契约测试 | — | 是 | 表名、列名、索引、CHECK 约束与迁移脚本一致 |
-| 集成测试 | 97 | 否（`ESCROW_IT=true` 才跑） | 真实 MySQL + Redis，覆盖事务、并发、幂等 |
+| 集成测试 | 135 | 否（`ESCROW_IT=true` 才跑） | 真实 MySQL + Redis，覆盖事务、并发、幂等 |
 | 前端类型检查 | 53 条路由 | 是 | `vue-tsc --noEmit` |
 | 前端构建 | — | 是 | `vite build` |
 
-97 条跳过的原因不是「坏了」，而是它们需要真实数据库。默认 `mvn test` 不设 `ESCROW_IT`，JUnit 的 `@EnabledIfEnvironmentVariable` 自动跳过；CI 的 `integration` job 会设变量并起 MySQL/Redis 真正执行。
+默认档执行 1002 条、跳过 135 条，合计 1137。设 `ESCROW_IT=true` 后是 `Tests run: 1157, Skipped: 5`。两档总数差 20 不是「多出 20 条用例」，而是参数化用例的口径差：跳过时整个容器只算一条，真正执行时按参数逐个展开。默认档跳过的 135 条里有 130 条属于被门控的集成用例，它们在真跑时展开成 150 条。
+
+跳过的原因不是「坏了」，而是它们需要真实数据库。默认 `mvn test` 不设 `ESCROW_IT`，JUnit 的 `@EnabledIfEnvironmentVariable` 自动跳过；CI 的 `integration` job 会设变量并起 MySQL/Redis 真正执行。
 
 ## 2. 测试分布
 
-`src/test/java` 共 158 个文件：
+`src/test/java` 共 181 个文件（2026-12-13 统计）：
 
 | 包 | 文件数 | 重点 |
 |---|---:|---|
-| `common` | 31 | 统一响应、异常映射、安全过滤链、限流、脱敏、缓存、审计 |
+| `common` | 33 | 统一响应、异常映射、安全过滤链、限流、脱敏、缓存、审计 |
 | `ai` | 18 | 槽位、检索、打分、重排守卫、引用校验、评测、成本 |
 | `task` | 18 | 草稿校验、价格锁、派生状态、名额、检索、可见性 |
 | `identity` | 15 | 注册、登录、锁定、双身份、资质、会话 |
-| `settlement` | 14 | 结算金额、打款状态机、重试、对账、差异处理 |
+| `settlement` | 17 | 结算金额、打款状态机、重试、对账、差异处理 |
 | `engagement` | 12 | 报名并发、录用、合同、履约、验收、评价 |
 | `dispute` | 7 | 立案、证据、仲裁、执行 |
-| `fund` | 6 | 账户、托管、分录、余额不变量 |
+| `fund` | 7 | 账户、托管、分录、余额不变量 |
 | `admin` | 5 | 看板聚合、用户管理、资质审核 |
-| 根包 | 32 | 跨域契约、迁移脚本、模块边界、启动上下文 |
+| 根包 | 49 | 跨域契约、迁移脚本、模块边界、启动上下文、故障注入 |
 
 ## 3. 测试分层原则
 
@@ -51,7 +53,7 @@ Tests run: 1061, Failures: 0, Errors: 0, Skipped: 97
 mvn test
 ```
 
-不需要 MySQL/Redis。960 余条用例，约 1.5 分钟。
+不需要 MySQL/Redis。约 1000 条用例；本机实测：两次冷编译分别是 `Total time: 01:20 min` 与 `01:29 min`，`target/` 已有产物时 `46.6 s`。耗时差异来自编译，不是用例本身。集成档（`ESCROW_IT=true`，连 VM 上的 MySQL/Redis）实测 `01:51 min`。
 
 ### 集成测试
 
@@ -95,7 +97,9 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-v12-e2e.ps1
 | job | 内容 | 状态 |
 |---|---|---|
 | `test` | `mvn test` + `npm ci` + `typecheck` + `build` | 必过 |
-| `integration` | MySQL 8.0.42 + Redis 7.4 + `ESCROW_IT=true` + `mvn test` | `continue-on-error`，观察两周后转必过 |
+| `integration` | MySQL 8.0.42 + Redis 7.4 + `ESCROW_IT=true` + `mvn test` | 必过 |
+
+两个 job 都不带 `continue-on-error`：任一失败整条 workflow 变红。`ci.yml:53-55` 那段注释是反向警告——写明为什么不能加这个键，而不是启用它。
 
 `integration` 里 `DB_HOST=127.0.0.1` 是容器内回环，不是开发机的内网地址。MySQL service 自动创建 `escrow_test` 并授权给 `escrow`；Redis 用 `--requirepass` 启动。
 
@@ -111,20 +115,25 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-v12-e2e.ps1
 
 ## 7. 已完成的验收
 
-- Flyway 23 个迁移在 MySQL 8.0.42 上从空库一次跑到最新版本。
+- Flyway 24 个迁移在 MySQL 8.0.42 上从空库一次跑到最新版本。
 - 发布 → 报名 → 录用 → 签约 → 履约 → 验收 → 结算 → 打款的主链路，在真库集成测试中跑通。
 - 并发报名、并发录用、重复发布、重复打款均有集成测试覆盖。
-- 97 条集成测试在本地 MySQL 8.0.42 + Redis 7.4 上通过。
+- 135 条集成测试在本地 MySQL 8.0.42 + Redis 7.4 上通过（`ESCROW_IT=true` 全量 1157 条、0 失败、5 跳过）。
+- MySQL 主从切换演练过（2026-12-13）：异步复制、`CHECKSUM TABLE` 覆盖 `escrow` 全表一致；停主库期间健康检查 503 DOWN、阻塞 30 秒（Hikari `connectionTimeout`），业务接口统一返回 503 `DEPENDENCY_UNAVAILABLE`；主库重启后应用 6.8 秒自动重连，从库复制 53.7 秒后追上（`SOURCE_CONNECT_RETRY` 默认 60 秒）；提升从库并补建账号后，应用在同一秒内恢复。
+  两条**必须记住的反面**：逻辑导出不含 `mysql` 系统库，切主后 `escrow` 账号不存在，报 1045；主库恢复后连接池仍握着旧库的 10 条连接（`maxLifetime` 默认 30 分钟），**切回要重启应用或主动逐出连接**，健康检查看不出这件事。
 - 前端 53 个路由组件全部通过类型检查与生产构建。
 - AI stub/live 两种模式的 HTTP 验收脚本均 18/18 通过。
 - 公开仓库前做过全历史敏感信息扫描与大对象扫描（见根目录提交记录与发布检查清单）。
 
 ## 8. 未验证项
 
-- 多实例部署下的本地缓存一致性、分布式锁竞争、预算预检。
+- 预算预检、限流、通知去重在多实例下的行为（会话共享、缓存跨实例失效、定时任务互斥、充值幂等、并发打款扫描已验，见 [limitations.md](limitations.md) §2）。
+- 自动切主、读写分离、半同步与 GTID：主从演练是手工提升 + 单从库，`kill -9` 主库时的丢事务边界没有测。
 - 真实支付通道的签名、回调、退款时效。
 - 大规模数据下的检索性能与索引选择性。
+- 全站容量与饱和点：目前只有任务详情一个接口的七档加压数据，写路径、连接池耗尽拐点、Kafka 积压恢复曲线都没有。
 - 长时间运行的连接泄漏、定时任务漂移、消息积压。
+- 真实浏览器里的端到端流程：现有 E2E 是 HTTP 级冒烟。
 - 前端浏览器兼容性只覆盖 Chrome/Edge 最近两个大版本。
 
 这些限制在 [limitations.md](limitations.md) 中有对应说明。
