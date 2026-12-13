@@ -41,7 +41,7 @@
 | 层 | 选型 |
 |---|---|
 | 语言与框架 | Java 17、Spring Boot 3.5.16 |
-| 持久化 | MyBatis-Plus 3.5.18、MySQL 8.0.42、Flyway 23 个迁移 |
+| 持久化 | MyBatis-Plus 3.5.18、MySQL 8.0.42、Flyway 24 个迁移 |
 | 缓存与会话 | Redis 7.4、Spring Session、Caffeine 两级缓存 |
 | 安全 | Spring Security、BCrypt、Redis 限流、四级授权 |
 | 消息与异步 | Kafka（KRaft）、死信管理、发送失败降级写库 |
@@ -118,16 +118,16 @@ AI 不是外挂的聊天框，而是嵌在「找人」和「问答」两条业�
 
 ```
 mvn test
-Tests run: 1061, Failures: 0, Errors: 0, Skipped: 97
+Tests run: 1137, Failures: 0, Errors: 0, Skipped: 135
 ```
 
-- **964 条默认执行**：单元测试、Web 层契约测试、状态机与纯函数测试、 schema 契约测试。
-- **97 条集成测试**：由 `ESCROW_IT=true` 门控，需要真实 MySQL/Redis；默认跳过，CI 的 `integration` job 单独执行。
+- **1002 条默认执行**：单元测试、Web 层契约测试、状态机与纯函数测试、schema 契约测试。
+- **135 条集成测试**：由 `ESCROW_IT=true` 门控，需要真实 MySQL/Redis；默认跳过。设了 `ESCROW_IT=true` 是 `Tests run: 1157, Skipped: 5`——参数化用例跳过时不展开、执行时按参数展开，所以两档总数不同。
 - **前端**：`npm run typecheck` + `npm run build`，53 个页面组件全部参与类型检查。
-- **端到端**：`scripts/verify-v12-e2e.ps1` 对真实后端做 22 项 HTTP 检查，覆盖注册、登录、会话、分页契约、越权 403。
+- **端到端**：`scripts/verify-v12-e2e.ps1` 共 10 项检查——3 项前端（53 个路由组件存在、typecheck、build）+ 7 项 HTTP 冒烟（`/api/ping`、注册、登录带会话、`/api/identity/me`、任务分页契约、通知未读数、劳动者访问管理端 403）。
 - **AI 评测**：`AiEvalTest` 固定语料回归；`AiLiveEvalTest` 在配置 key 后回填 Judge 分数。
 
-CI 分两个 job：`test` 跑默认测试与前端构建，稳定必过；`integration` 起 MySQL + Redis 跑 97 条真库测试，当前为 `continue-on-error`，观察期后再设为必过。
+CI 分两个 job：`test` 跑默认测试与前端构建，`integration` 起 MySQL + Redis 跑真库测试。两个 job 都必过，任一失败整条 workflow 变红。
 
 ## 快速开始
 
@@ -185,8 +185,8 @@ src/main/java/com/escrow/platform/
 ├── ai/              查询理解、检索、重排、问答、轨迹、成本
 └── common/          响应体、异常、安全、审计、通知、聊天、缓存
 
-src/main/resources/db/migration/   Flyway 迁移（23 个）
-src/test/java/                     单元、契约、集成测试（158 个文件）
+src/main/resources/db/migration/   Flyway 迁移（24 个）
+src/test/java/                     单元、契约、集成测试（181 个文件）
 frontend/src/                      Vue 3 控制台（74 个组件，53 个页面、59 条路由）
 scripts/                           本地验收与演示脚本
 docs/                              需求、架构、AI、验证与决策记录
@@ -211,21 +211,21 @@ docs/                              需求、架构、AI、验证与决策记录
 - 关键词检索为 `LIKE` + 词法匹配，没有向量召回；数据量上来后需要全文索引或独立检索服务。
 - 任务详情缓存为进程内 + Redis 两级，多实例部署时本地层最长陈旧 60 秒。
 - AI 评测语料为 10 人 fixture，指标只用于回归对比，不代表生产分布。
-- 97 条集成测试需要真实 MySQL/Redis，默认跳过；未做多实例并发压测。
+- 135 条集成测试需要真实 MySQL/Redis，默认跳过；多实例只在五件事上验过，压测只覆盖一个接口；主从切换演练过，但没有自动切主与读写分离。
 
 ## 项目状态与来源
 
-本仓库是 **v1.0.0 的发布快照**。项目在本地按 V0 → V12.1 逐版迭代，共 14 个版本，每版有独立的范围界定与验收结论；公开发布时导出为单个快照提交，因此提交历史不承载开发过程。
+本仓库以一个 **v1.0.0 快照**起步：本地按 V0 → V12.1 迭代了十四个版本，发布时压成单个提交，所以快照之前的开发过程不在 `git log` 里，也无法从提交数量反推开发时长。快照之后的改动都走分支 + PR 合并，提交信息写现象、证据、改法与验收，这部分历史是完整的。
 
-开发过程记录在仓库内容里，可逐条查证（计数均为 `src/main/java` 中的出现次数）：
+开发过程记录在仓库内容里，可逐条查证（计数均为 `src/main/java` 中的出现次数，2026-12-13 统计）：
 
-| 证据 | 说明 |
-|---|---|
-| 23 个 Flyway 迁移 | `src/main/resources/db/migration/` 下按 `V1` → `V23` 严格递增，每个迁移只增不改 |
-| 435 处 `@since Vn` | 标注每个类、方法引入的版本 |
-| 429 处需求编号引用 | `FR-xxx` / `NFR-xxx`，可定位到 [需求规格](docs/requirements.md) 的 154 条功能需求与 33 条非功能需求 |
-| 140 处决策引用 | 指向 [架构决策记录](docs/decisions.md) 的 31 条决策 |
-| 版本演进 | [docs/version-history.md](docs/version-history.md) 记录每版的交付范围与验收结论 |
+| 证据 | 数量 | 说明 |
+|---|---:|---|
+| Flyway 迁移 | 24 | `db/migration/` 下按 `V1` → `V24` 严格递增，每个迁移只增不改 |
+| `@since Vn` 标注 | 440 | 标注每个类、方法引入的版本 |
+| 需求编号引用 | 430 | `FR-*` / `NFR-*`，可定位到 [需求规格](docs/requirements.md) 的 154 条功能需求与 33 条非功能需求 |
+| 决策引用 | 141 | `decisions.md #N`，指向 [架构决策记录](docs/decisions.md) 的 34 条决策 |
+| 版本演进 | — | [docs/version-history.md](docs/version-history.md) 记录每版的交付范围与验收结论 |
 
 ## License
 
