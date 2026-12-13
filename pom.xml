@@ -18,7 +18,7 @@
 
     <groupId>com.escrow</groupId>
     <artifactId>escrow-platform</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <name>escrow-platform</name>
     <description>灵活用工任务结算与报酬托管平台</description>
 

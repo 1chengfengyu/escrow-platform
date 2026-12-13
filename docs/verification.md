@@ -119,6 +119,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-v12-e2e.ps1
 - 发布 → 报名 → 录用 → 签约 → 履约 → 验收 → 结算 → 打款的主链路，在真库集成测试中跑通。
 - 并发报名、并发录用、重复发布、重复打款均有集成测试覆盖。
 - 135 条集成测试在本地 MySQL 8.0.42 + Redis 7.4 上通过（`ESCROW_IT=true` 全量 1157 条、0 失败、5 跳过）。
+- Redis 停机演练过（2026-12-09 与 12-10 两次）：停 Redis 后带会话的请求由 500 `text/html` **6.04 秒**变为 503 `application/json` **2.02 秒**；限流路径 2 秒内失败；`/api/ping` 200 不回归。根因是两处叠加——容器层错误出口只覆盖 MVC 内，会话过滤器在 forward 到 `/error` 时又读了一次 Redis；修法是新增无条件的 JSON 错误出口，并把会话过滤器与安全链的分发类型收窄到 `REQUEST`。
 - MySQL 主从切换演练过（2026-12-13）：异步复制、`CHECKSUM TABLE` 覆盖 `escrow` 全表一致；停主库期间健康检查 503 DOWN、阻塞 30 秒（Hikari `connectionTimeout`），业务接口统一返回 503 `DEPENDENCY_UNAVAILABLE`；主库重启后应用 6.8 秒自动重连，从库复制 53.7 秒后追上（`SOURCE_CONNECT_RETRY` 默认 60 秒）；提升从库并补建账号后，应用在同一秒内恢复。
   两条**必须记住的反面**：逻辑导出不含 `mysql` 系统库，切主后 `escrow` 账号不存在，报 1045；主库恢复后连接池仍握着旧库的 10 条连接（`maxLifetime` 默认 30 分钟），**切回要重启应用或主动逐出连接**，健康检查看不出这件事。
 - 前端 53 个路由组件全部通过类型检查与生产构建。
