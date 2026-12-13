@@ -202,8 +202,10 @@ docs/                              需求、架构、AI、验证与决策记录
 | [docs/architecture.md](docs/architecture.md) | 模块、数据模型、资金链路、状态机、权限 |
 | [docs/ai-engineering.md](docs/ai-engineering.md) | AI 链路、评测口径、降级与成本 |
 | [docs/verification.md](docs/verification.md) | 测试分层、运行方式、验收记录 |
+| [docs/security-selfcheck.md](docs/security-selfcheck.md) | 安全自查：逐项给坐标，附明知没防的部分 |
 | [docs/decisions.md](docs/decisions.md) | 架构决策记录（ADR） |
 | [docs/limitations.md](docs/limitations.md) | 已知限制与后续演进 |
+| [docs/retrospective.md](docs/retrospective.md) | 复盘：经住检验的决定、被推翻的判断、如果重来 |
 
 ## 已知限制
 
