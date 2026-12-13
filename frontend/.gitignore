@@ -2,3 +2,8 @@ node_modules/
 dist/
 *.local
 .DS_Store
+
+# Playwright 产物（本地跑 e2e 生成）
+test-results/
+playwright-report/
+blob-report/
